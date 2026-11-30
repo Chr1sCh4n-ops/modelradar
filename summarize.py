@@ -25,6 +25,7 @@ import sys
 from pathlib import Path
 
 import mr_paths
+import versions
 
 TIMEOUT_SEC = 90           # 一次总结的时间预算；超了就当"这次没有总结"
 MAX_CHARS = 600            # 状态栏那一眼看完的长度
@@ -204,6 +205,9 @@ def week_moves(con, days: int = 7, limit: int = 6) -> list[dict]:
     con.create_function("mr_quarantined", 3, lambda name, field, ts: int(any(
         q.get("name") == name and q.get("field") == field and _in_window(ts, q)
         for q in rules)))
+    # 版本兼容只走 versions.py 一份；SQL 里不再用手写 substr 重新解释「同大版本」。
+    con.create_function("mr_version_compatible", 2,
+                        lambda a, b: int(versions.diff_compatible(a, b)))
     try:
         t1 = con.execute("SELECT MAX(ts) FROM series").fetchone()[0]
         if not t1:
@@ -220,10 +224,7 @@ def week_moves(con, days: int = 7, limit: int = 6) -> list[dict]:
             "  AND x.ts>=? AND x.ts<? AND x.value IS NOT NULL "
             "  AND NOT mr_quarantined(x.name,x.field,x.ts) "
             "  AND (c.field NOT IN ('index','apt_usd') "
-            "       OR (c.evaluation_version IS NOT NULL "
-            "           AND x.evaluation_version IS NOT NULL "
-            "           AND substr(x.evaluation_version||'.',1,instr(x.evaluation_version||'.','.')-1) "
-            "               =substr(c.evaluation_version||'.',1,instr(c.evaluation_version||'.','.')-1)))"
+            "       OR mr_version_compatible(x.evaluation_version, c.evaluation_version))"
             ")", (t1, since, t1)).fetchall()
     except (sqlite3.Error, ValueError):
         return []

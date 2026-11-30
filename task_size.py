@@ -95,6 +95,82 @@ def task_radius_penalized(value, tmin, tmax, factor: float = 1.0) -> float:
     return round(min(R_MAX, max(TASK_R_MIN, R_MAX * math.sqrt(fraction * f))), 1)
 
 
+def _percentiles(values: list[float], higher_is_better: bool = True) -> list[float]:
+    """平均秩百分位（1 = 最好），同值同分，输入顺序不影响结果。"""
+    n = len(values)
+    order = sorted(range(n), key=lambda i: values[i] if higher_is_better else -values[i])
+    out = [0.0] * n
+    i = 0
+    while i < n:
+        j = i
+        while j + 1 < n and values[order[j + 1]] == values[order[i]]:
+            j += 1
+        pct = ((i + j) / 2 + 1) / n
+        for k in range(i, j + 1):
+            out[order[k]] = pct
+        i = j + 1
+    return out
+
+
+def percentiles(values: list[float], higher_is_better: bool = True) -> list[float]:
+    """公开的平均秩百分位（1 = 最好），供爬虫给每个模型写 TPS 百分位。"""
+    return _percentiles(values, higher_is_better)
+
+
+def tps_weight(pct, cap: float = 0.5) -> float:
+    """TPS 保护权重：中位以上按百分位线性加到 1+cap；中位及以下不额外惩罚。"""
+    p = metric_number(pct)
+    if p is None:
+        return 1.0
+    p = min(1.0, max(0.0, p))
+    return 1.0 + cap * max(0.0, (p - 0.5) / 0.5)
+
+
+def display_task_time(row: dict) -> float | None:
+    """面积与参考点共用的任务耗时：官方正数优先，否则派生估计。"""
+    t = valid_task_time(row.get("task_s"))
+    return t if t is not None else valid_task_time(row.get("task_est_s"))
+
+
+def balanced_reference(rows: list[dict]) -> dict | None:
+    """三维均衡参考点：智力↑、成本↓、任务耗时↓ 三项百分位的最弱项最高。
+
+    这就是「甜区」的公式化定义：不允许两项很强去补偿一项很弱。百分位只用排名，
+    全局、无单位、单调变换不变，单轴离群最多移动 1/n 个名次。
+    候选只要求三项读数都存在（判断均衡的前提），不按档位/厂商/是否推理过滤；
+    若 q 支配 p，q 的三项百分位都不低于 p，所以选出来的点天然落在 Pareto 前沿上。
+    """
+    cand = []
+    for r in rows:
+        index = metric_number(r.get("index"))
+        cost = metric_number(r.get("apt_usd"))
+        task = display_task_time(r)
+        if index is None or index <= 0 or cost is None or cost <= 0 or task is None:
+            continue
+        cand.append((r, index, cost, task))
+    if not cand:
+        return None
+    r_index = _percentiles([c[1] for c in cand], True)
+    r_cost = _percentiles([c[2] for c in cand], False)
+    r_time = _percentiles([c[3] for c in cand], False)
+    best = None
+    for (row, index, cost, task), pi, pc, pt in zip(cand, r_index, r_cost, r_time):
+        weak = min(pi, pc, pt)
+        harmonic = 3 / (1 / pi + 1 / pc + 1 / pt)
+        key = (weak, harmonic, index, -cost, -task, str(row.get("name") or ""))
+        if best is None or key > best[0]:
+            best = (key, row, index, pi, pc, pt)
+    _, row, index, pi, pc, pt = best
+    return {
+        "reference_index": index,
+        "reference_name": row.get("name") or "",
+        "reference_balance": round(min(pi, pc, pt), 4),
+        "reference_percentiles": {
+            "index": round(pi, 4), "cost": round(pc, 4), "time": round(pt, 4)},
+        "reference_n": len(cand),
+    }
+
+
 def is_no_reasoning_tier(tier) -> bool:
     """明确不做推理的档位（`non-reasoning` / `none`）。
 
@@ -176,19 +252,53 @@ def fit_task_size_penalty(rows: list[dict]) -> dict:
     denominator = sum(x * x for x, _ in terms)
     lam = max(0.0, sum(x * y for x, y in terms) / denominator) if denominator else 0.0
 
+    reference = balanced_reference(rows)
+    if reference:
+        reference_index = reference["reference_index"]
+        reference_kind = "maximin"
+    else:
+        # 没有三项齐全的点时退回最高分，保持旧载荷/退化输入的行为。
+        reference_index = global_max_index if global_max_index > 0 else None
+        reference_kind = "max"
+        reference = {
+            "reference_name": "",
+            "reference_balance": None,
+            "reference_percentiles": None,
+            "reference_n": 0,
+        }
     return {
         "lambda": lam,
         "global_max_index": global_max_index,
+        "reference_index": reference_index,
+        "reference_kind": reference_kind,
+        **reference,
         "points": len(eligible),
         "families": len(families),
         "excluded_non_reasoning": excluded,
         # 公式随载荷发布：任何一面（含以后新加的）都不必再猜乘在哪一层。
-        "formula": "factor = (index / global_max_index) ** lambda",
+        "formula": "factor = (index / reference_index) ** lambda",
     }
 
 
+def reference_index(block) -> float | None:
+    """参考点：新载荷用三维均衡点，旧载荷回退到最高分。"""
+    if not isinstance(block, dict):
+        return None
+    ref = metric_number(block.get("reference_index"))
+    if ref is None or ref <= 0:
+        ref = metric_number(block.get("global_max_index"))
+    return ref if ref is not None and ref > 0 else None
+
+
+def above_reference(index, block) -> bool:
+    """是否严格高于甜区：只用于独立奖励标记，不改变气泡面积。"""
+    ref = reference_index(block)
+    value = metric_number(index)
+    return ref is not None and value is not None and value > ref
+
+
 def penalty_ready(block) -> bool:
-    """载荷里这块能否真的产生收缩：是字典且 λ 为有限正数。
+    """载荷里这块能否真的产生收缩：是字典、λ 为有限正数、参考点有效。
 
     旧快照没有这块、或拟合出 λ=0（没有可解释的同族规律）时都算"不可用"：
     界面据此禁用开关并明说，不拿 factor=1 冒充一次已经做过的收缩。
@@ -196,21 +306,27 @@ def penalty_ready(block) -> bool:
     if not isinstance(block, dict):
         return False
     lam = metric_number(block.get("lambda"))
-    gmax = metric_number(block.get("global_max_index"))
-    return lam is not None and lam > 0 and gmax is not None and gmax > 0
+    ref = reference_index(block)
+    return lam is not None and lam > 0 and ref is not None
 
 
-def size_factor(index, block) -> float:
-    """该分数在全局收缩里的面积倍率，落在 (0, 1]。
+def size_factor(index, block, tps_weight: float = 1.0) -> float:
+    """该分数在甜区缩放里的面积倍率；TPS 权重只减少缩小，不放大。
 
     载荷缺这一块（改动前生成的旧快照）、λ=0、或分数无效时返回 1 ——
-    旧载荷照常渲染，只是没有收缩，不因为缺字段就整页失败。
+    旧载荷照常渲染，只是没有缩放，不因为缺字段就整页失败。
+    TPS 权重是单边的：>=1，最多 1+`tps_weight_cap`；低于 1 的值按 1 处理，
+    不在分数收缩之外再额外惩罚慢模型。
     """
     if not isinstance(block, dict):
         return 1.0
     lam = metric_number(block.get("lambda"))
-    gmax = metric_number(block.get("global_max_index"))
+    ref = reference_index(block)
     value = metric_number(index)
-    if lam is None or gmax is None or value is None or lam <= 0 or gmax <= 0 or value <= 0:
+    if lam is None or ref is None or value is None or lam <= 0 or value <= 0:
         return 1.0
-    return min(1.0, (value / gmax) ** lam)
+    cap = metric_number(block.get("tps_weight_cap"))
+    cap = 0.5 if cap is None else max(0.0, cap)
+    weight = metric_number(tps_weight)
+    weight = 1.0 if weight is None else min(1.0 + cap, max(1.0, weight))
+    return min(1.0, (value / ref) ** lam * weight)

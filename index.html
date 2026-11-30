@@ -240,7 +240,7 @@
       }
       if (currentSnapshot && currentSnapshot.last === d.generated_at) return;
       if (!d.content_hash) { changes.textContent = '数据缺少内容指纹，无法比较'; return; }
-      var snapshot = {first:d.generated_at, last:d.generated_at, hash:d.content_hash, version:d.evaluation_version, models:{}};
+      var snapshot = {first:d.generated_at, last:d.generated_at, hash:d.content_hash, version:((d.versions||{}).evaluation||{}).current||d.evaluation_version, models:{}};
       d.models.forEach(function(m){
         if (m.name) snapshot.models[m.name] = {index:m.index, apt_usd:m.apt_usd};
       });

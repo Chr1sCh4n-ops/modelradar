@@ -33,6 +33,7 @@ from pathlib import Path
 
 import mr_paths
 import task_size
+import versions
 from task_size import (R_MAX, R_MIN, TASK_MIN_FRACTION, TASK_R_MIN, R_MISSING,
                        metric_number, valid_task_time, task_area_fraction,
                        task_radius)
@@ -531,7 +532,10 @@ SIZE_JS = """(function(){
     return {g:g, i:g.getAttribute('data-i'), r:+(g.getAttribute('data-r')||0),
             rt:+(g.getAttribute('data-r-task')||0),
             rp:g.getAttribute('data-r-task-pen') === null ? null
-               : +(g.getAttribute('data-r-task-pen')||0)};
+               : +(g.getAttribute('data-r-task-pen')||0),
+            sweet:g.getAttribute('data-sweet') === '1',
+            reward:+(g.getAttribute('data-tps-reward')||0),
+            glow:g.querySelector('.sweet-glow')};
   });
   var byNote = {};
   [].forEach.call(svg.querySelectorAll('[data-note-for]'), function(t){
@@ -561,14 +565,20 @@ SIZE_JS = """(function(){
     // CSS 用 data-size-mode 隐藏 TPS 推估环带；JS 只改半径、锚点与提示文字位置。
     var pen = task && penReady && !!(penBox && penBox.checked);
     svg.setAttribute('data-size-mode', task ? 'task' : 'speed');
+    svg.setAttribute('data-sweet-mode', pen ? '1' : '0');
     box.setAttribute('aria-checked', task ? 'true' : 'false');
-    // 开关只随任务耗时模式出现：速度模式下"低分惩罚"没有可乘的面积。
+    // 开关只随任务耗时模式出现：速度模式下"甜区缩放"没有可乘的面积。
     if (penWrap) { if (task) penWrap.removeAttribute('hidden');
                    else penWrap.setAttribute('hidden', ''); }
     if (penBox) penBox.setAttribute('aria-checked', pen ? 'true' : 'false');
     nodes.forEach(function(n){
       var r = radiusOf(n, task, pen);
       put(n.g.querySelector('[data-role="node"]'), 'r', r);
+      // 柔光常驻（开关开启时），金环由 CSS 在 .mk.hi 时显示；面积不动。
+      if (n.glow) {
+        n.glow.setAttribute('style', pen ? '' : 'display:none');
+        if (pen) put(n.glow, 'r', r + 8 + 8 * n.reward);
+      }
       var nt = byNote[n.i];
       if (nt) put(nt.t, 'y', nt.y + (r - n.r));
     });
@@ -589,9 +599,9 @@ SIZE_JS = """(function(){
     });
     if (cap) {
       cap.textContent = !task ? '气泡面积 = 输出速度'
-        : (pen ? '气泡面积 = 任务耗时映射面积 × 低分惩罚'
+        : (pen ? '气泡面积 = 任务耗时映射面积 × 甜区缩放（高于甜区加金环，面积不变）'
                : '气泡面积 = 任务耗时（越快越大）')
-          + (penReady ? '' : '（本次数据无收缩参数，按原比例）');
+          + (penReady ? '' : '（本次数据无缩放参数，按原比例）');
     }
     var tip = document.getElementById('fetch-tip');
     if (tip) tip.textContent = tip.getAttribute(task ? 'data-task-tip' : 'data-speed-tip') || '';
@@ -809,9 +819,13 @@ def apply_task_radii(pts: list[dict], penalty=None) -> None:
         p["task_missing"] = point is None
     if not isinstance(penalty, dict):
         return
+    ready = task_size.penalty_ready(penalty)
     for p in pts:
-        factor = task_size.size_factor(p.get("y"), penalty)
+        factor = task_size.size_factor(p.get("y"), penalty, p.get("tps_w", 1.0))
         p["task_factor"] = factor
+        # 甜区之上只加独立金环，面积仍按 factor=1；标记不进入任何统计。
+        p["above_sweet"] = bool(ready and not p.get("carry")
+                              and task_size.above_reference(p.get("y"), penalty))
         p["r_task_pen"] = (task_size.task_radius_penalized(
             task_point(p), domain[0], domain[1], factor) if domain else R_MISSING)
 
@@ -951,6 +965,19 @@ def tip_time(label: str, value) -> str:
     return f'{label} {time_cell(value)}'
 
 
+def carry_note(p: dict) -> str:
+    """沿用点的尾巴：说清旧读数的日期与它是哪一版评测。
+
+    同一小版本时仍说「评测版本未变」；跨小版本沿用（如 5.0.1 的影子留在 5.0.2 榜上）
+    必须点名旧版，否则读者会把旧基准的分数当成今天的实测。
+    """
+    seen = p.get("iv")
+    current = p.get("ivc")
+    version = ("评测版本未变" if versions.same(seen, current)
+               else f"评测版本 {seen}")
+    return f'（沿用 {str(p.get("carry") or "")[5:10]} 的实测值，已从榜单撤下、{version}）'
+
+
 def point_tip(p: dict) -> str:
     """一个档位的人话一句：名字 · 厂商 · 分数 · 成本 · 速度 · Progress。
 
@@ -974,8 +1001,10 @@ def point_tip(p: dict) -> str:
     return (f'{p["n"]} · {p["c"]} · {score_label([p])}：{p["y"]:g} / {progress_cell(p)} · ${p["x"]:g}'
             f' · 任务耗时 {task_cell(p)}' + (f'（{note}）' if note else '')
             + f'{think_bits} · {p["tok"]}'
-            + (f'（沿用 {str(p.get("carry") or "")[5:10]} 的实测值，已从榜单撤下、'
-               f'评测版本未变）' if p.get("carry") else ""))
+            + (f' · TPS 保护 ×{p["tps_w"]:.2f}'
+               if (p.get("tps_w") or 1.0) > 1.0 + 1e-9 else "")
+            + (" · 高于甜区（金环大小按 TPS）" if p.get("above_sweet") else "")
+            + (carry_note(p) if p.get("carry") else ""))
 
 
 def vendor_stats(name: str, vp: list[dict], unplotted: list[dict] | None = None) -> str:
@@ -1400,6 +1429,9 @@ def legend_counts(cols: list[int], n: int) -> list[int]:
 
 def load_points() -> tuple[list[dict], list[dict], list[str]]:
     D = json.loads(LATEST.read_text())
+    # 顶层代次的唯一来源：新载荷在 versions 块里给，旧快照回退到 evaluation_version。
+    eval_current = (((D.get("versions") or {}).get("evaluation") or {}).get("current")
+                    or D.get("evaluation_version"))
     ms = [m for m in D.get("models", []) if m.get("index") is not None and m.get("apt_usd")]
     # 前沿成员 / 梯队 / 图例顺序都由爬虫算（fetch_model_data.annotate_efficiency）。
     # 少了这些字段就是"拿旧快照渲染新代码"：静默画出一条没有金线的图太难查，直接停。
@@ -1459,6 +1491,15 @@ def load_points() -> tuple[list[dict], list[dict], list[str]]:
                    and not isinstance(m.get("progress_index"), bool) else None),
             "pv": (str(m.get("progress_version")) if m.get("progress_version") else None),
             "iv": m.get("evaluation_version"),
+            # TPS 保护与金环奖励：爬虫按全局实测 TPS 百分位算好，这里只消费。
+            "tps_pct": m.get("tps_pct"),
+            "tps_reward": m.get("tps_reward") or 0.0,
+            "tps_w": m.get("tps_weight", 1.0),
+            # 当前榜的代次：沿用行可能来自旧小版本，提示卡要说清它是哪一版的读数
+            "ivc": eval_current,
+            # 跨小版本的沿用行只画影子：不参与前沿与图例（与爬虫统计口径一致）
+            "foreign": bool(m.get("carried_asof"))
+            and not versions.same(m.get("evaluation_version"), eval_current),
             # 展示派生，不写回 payload：任务耗时取官方估计；思考时间是基准总响应
             # 减去 500 token 的生成时间，得到的是含输入/排队的首回答前等待。
             # 只有 total_s 完全缺失时才用官方首回答延迟 first_answer_s 兜底。
@@ -1543,16 +1584,55 @@ def history_successors(groups):
     return {old: k for old, (_, k) in links.items()}
 
 
+def _uniform_version(points) -> str | None:
+    """一组点的唯一评测版本；混代次返回 None，交给关系函数判 unknown。"""
+    seen = {versions.normalize(p.get("iv")) for p in points if p.get("iv")}
+    return next(iter(seen)) if len(seen) == 1 else None
+
+
 def history_comparison(old, current):
     dates = sorted({p["carry"] for p in old})
     date = dates[0] if len(dates) == 1 else f'{dates[0]} 至 {dates[-1]}'
-    lines = [f'旧版 {old[0]["s"]} · 沿用 {date}', f'新版 {current[0]["s"]} · 同档变化中位']
-    pairs = []
+    old_ver, new_ver = _uniform_version(old), _uniform_version(
+        [p for p in current if not p.get("carry")])
+    overall = versions.relation(old_ver, new_ver)
+    head_old = f'旧版 {old[0]["s"]} · 沿用 {date}'
+    # 按档位配对，再逐对判版本：同档对比只拒绝真正不可比的那几档，
+    # 不因为同族里混了一档跨大版本就把整族对比全关掉。
+    new_by_tier: dict[str, list[dict]] = {}
+    for q in current:
+        if q.get("carry") or not q.get("t"):
+            continue
+        new_by_tier.setdefault(q["t"], []).append(q)
+    old_by_tier: dict[str, list[dict]] = {}
     for p in old:
-        key = p.get("t"), p.get("iv")
-        matches = [q for q in current if (q.get("t"), q.get("iv")) == key and not q.get("carry")]
-        if key[1] and len(matches) == 1 and sum((q.get("t"), q.get("iv")) == key for q in old) == 1:
-            pairs.append((p, matches[0]))
+        if p.get("t"):
+            old_by_tier.setdefault(p["t"], []).append(p)
+    pairs, rels = [], []
+    for tier, olds in old_by_tier.items():
+        news = new_by_tier.get(tier, [])
+        if len(olds) != 1 or len(news) != 1:
+            continue
+        rel = versions.relation(olds[0].get("iv"), news[0].get("iv"))
+        if rel in (versions.SAME, versions.MINOR):
+            pairs.append((olds[0], news[0]))
+            rels.append(rel)
+    if not pairs:
+        if overall in (versions.MAJOR, versions.UNKNOWN):
+            return [head_old,
+                    f'新版 {current[0]["s"]} · 同档变化中位：跨大版本或版本未知，不做对比']
+        return [head_old, f'新版 {current[0]["s"]} · 同档变化中位', '无可比较的同档读数']
+    if versions.MINOR in rels:
+        minor = [(a, b) for a, b in pairs
+                 if versions.relation(a.get("iv"), b.get("iv")) == versions.MINOR]
+        old_note = _uniform_version([a for a, _ in minor]) or old_ver
+        new_note = _uniform_version([b for _, b in minor]) or new_ver
+        note = (f'（评测 {old_note} → {new_note}）' if old_note and new_note
+                else '（跨小版本）')
+        head_new = f'新版 {current[0]["s"]} · 同档变化中位{note}'
+    else:
+        head_new = f'新版 {current[0]["s"]} · 同档变化中位'
+    lines = [head_old, head_new]
     for key, label in (("y", "智能指数"), ("x", "每任务成本"), ("v", "TPS"), ("tp", "任务耗时(估)")):
         values = [(a[key], b[key]) for a, b in pairs
                   if a.get(key) is not None and b.get(key) is not None and (key == "y" or a[key] > 0)]
@@ -1692,7 +1772,7 @@ def build_svg(pts: list[dict], front: list[dict], order: list[str],
     o = [
         # data-plot：绘图区四边。共享 JS 做"偏移/翻转找空位"时要按它夹紧；
         # 把 54/24/660/406 抄进 JS 就是第二份几何常数 —— 画布一改两边就分叉
-        # data-task-pen：载荷里是否有可用的收缩参数（1/0）。JS 据此禁用开关并说明，
+        # data-task-pen：载荷里是否有可用的缩放参数（1/0）。JS 据此禁用开关并说明，
         # 而不是让一个点了没反应的复选框假装已收缩。
         f'<svg viewBox="0 0 {W} {H}" width="100%" xmlns="http://www.w3.org/2000/svg" role="img" '
         f'data-plot="{PL} {PT} {W - PR} {H - PB}" '
@@ -1700,7 +1780,14 @@ def build_svg(pts: list[dict], front: list[dict], order: list[str],
         '<style>svg:not([data-effort-mode="smooth"]) [data-effort-view="smooth"],'
         'svg[data-effort-mode="smooth"] [data-effort-view="discrete"],'
         '[data-history-for]:not(.hi){display:none}'
-        '.mk.carr[data-history-for].hi,.ln[data-history-for].hi{opacity:.45;pointer-events:none}</style>',
+        '.mk.carr[data-history-for].hi,.ln[data-history-for].hi{opacity:.45;pointer-events:none}'
+        '.sweet-glow{pointer-events:none}.sweet-ring{display:none;pointer-events:none}'
+        '[data-sweet-mode="1"] .mk.hi .sweet-ring{display:inline}</style>',
+        '<defs><radialGradient id="sweetGlow">'
+        '<stop offset="0%" stop-color="#E8B33A" stop-opacity=".55"/>'
+        '<stop offset="60%" stop-color="#E8B33A" stop-opacity=".16"/>'
+        '<stop offset="100%" stop-color="#E8B33A" stop-opacity="0"/>'
+        '</radialGradient></defs>',
         "<title>速度与成本性价比定位图</title>",
         "<desc>横轴为每任务成本（对数），纵轴为智能指数，气泡面积默认表示输出速度（可切换为任务耗时），"
         "同色细折线是同族同代次按推理档位固定顺序串起来的能力线"
@@ -1734,7 +1821,7 @@ def build_svg(pts: list[dict], front: list[dict], order: list[str],
     for p in pts:
         by_s.setdefault(p["k"], []).append(p)
     history = history_successors(by_s)
-    active = [p for p in pts if p["k"] not in history]
+    active = [p for p in pts if p["k"] not in history and not p.get("foreign")]
     if history:
         front = []
         for p in pts:
@@ -1759,7 +1846,8 @@ def build_svg(pts: list[dict], front: list[dict], order: list[str],
                          f'points="{coords(points)}" data-effort-view="{mode}" fill="none" '
                          f'stroke="{g[0]["col"]}" stroke-width="1.1" stroke-opacity=".5" stroke-linejoin="round"/>')
 
-    for mode, points in (("discrete", front), ("smooth", effort_frontier_path(smooth_front, curves))):
+    for mode, points in (("discrete", front),
+                         ("smooth", effort_frontier_path(smooth_front, curves))):
         o.append(f'<polyline points="{coords(points)}" data-effort-view="{mode}" fill="none" '
                  f'stroke="{FRONT}" stroke-width="1.6" stroke-dasharray="5 4" '
                  'stroke-opacity=".85" stroke-linejoin="round"/>')
@@ -1794,6 +1882,9 @@ def build_svg(pts: list[dict], front: list[dict], order: list[str],
         # JS 落到 r_task，绝不用 1.0 假装"已收缩"。
         pen_attr = (f' data-r-task-pen="{p["r_task_pen"]:.1f}"'
                     if p.get("r_task_pen") is not None else "")
+        sweet_attr = (' data-sweet="1" data-tps-reward="%s"'
+                      % (p.get("tps_reward") or 0.0)) \
+            if p.get("above_sweet") else ""
         tp_attr = "" if p.get("tp") is None else f"{p['tp']:g}"
         # 派生值各有自己的属性：data-tp 永远是官方原值，估计点/区间不覆盖它，
         # 判据才能分开数"实测几档、估计几档、只有区间几档"。
@@ -1806,7 +1897,7 @@ def build_svg(pts: list[dict], front: list[dict], order: list[str],
                 f'data-c="{p["c_esc"]}" ')
              + f'data-i="{i}" data-n="{html.escape(p["n"], quote=True)}" '
              f'data-cx="{px(p["x"]):.1f}" data-cy="{py(p["y"]):.1f}" '
-             f'data-r="{p["r"]:.1f}" data-r-task="{p["r_task"]:.1f}"{pen_attr}'
+             f'data-r="{p["r"]:.1f}" data-r-task="{p["r_task"]:.1f}"{pen_attr}{sweet_attr}'
              f' data-tp="{tp_attr}"{tp_est_attr}{tp_band_attr}{missing_attr}{est_attr}'
              + (f' data-carry="{html.escape(str(p["carry"]), quote=True)}"' if p.get("carry") else "")
              + '>']
@@ -1818,6 +1909,19 @@ def build_svg(pts: list[dict], front: list[dict], order: list[str],
             if p["r_lo"] is not None and p["r_lo"] != p["r_hi"]:
                 g.append(f'<circle data-band-ring="1" cx="{px(p["x"]):.1f}" cy="{py(p["y"]):.1f}" r="{p["r_lo"]}" '
                          f'fill="none" stroke="{p["col"]}" stroke-opacity=".24" stroke-width="1"/>')
+        if p.get("above_sweet"):
+            # 常驻只留柔光；虚线金环只在悬停（.mk.hi）+ 甜区缩放开启时出现。
+            reward = p.get("tps_reward") or 0.0
+            base_r = p.get("r_task_pen") or p.get("r_task") or p["r"]
+            if reward >= 0.1:
+                g.append(f'<circle class="sweet-glow" data-sweet-glow="1" '
+                         f'cx="{px(p["x"]):.1f}" cy="{py(p["y"]):.1f}" '
+                         f'r="{base_r + 8 + 8 * reward:.1f}" fill="url(#sweetGlow)" '
+                         f'fill-opacity="{0.18 + 0.42 * reward:.2f}" style="display:none"/>')
+            g.append(f'<circle class="sweet-ring" cx="{px(p["x"]):.1f}" cy="{py(p["y"]):.1f}" '
+                     f'r="{base_r + 4 + 4 * reward:.1f}" fill="none" stroke="#E8B33A" '
+                     f'stroke-dasharray="3 3" stroke-opacity=".95" display="none" '
+                     f'style="stroke-width:{1.6 + 0.8 * reward:.2f}"/>')
         g.append(f'<circle data-role="node" cx="{px(p["x"]):.1f}" cy="{py(p["y"]):.1f}" r="{p["r"]}" '
                  f'data-fill="{p["col"]}" fill="{p["col"]}" '
                  f'fill-opacity="{fo}" stroke="{p["col"]}"{dash}>'
@@ -2196,7 +2300,7 @@ def build_html(svg: str, generated_at: str, stale: bool, n_node: int = 0,
   <label><input type="checkbox" id="task-size" role="switch"
   aria-checked="false" aria-describedby="size-caption">任务耗时（越快越大）</label>
   <span id="penalty-wrap" hidden><label><input type="checkbox" id="penalizelow"
-  role="switch" aria-checked="false" aria-describedby="size-caption">全局低分惩罚</label></span>
+  role="switch" aria-checked="false" aria-describedby="size-caption">甜区缩放</label></span>
   <span class="sizecap" id="size-caption" aria-live="polite">气泡面积 = 输出速度</span></div>
 <div class="wrap">{svg}</div>
 <div class="sizebar">

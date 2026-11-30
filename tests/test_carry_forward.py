@@ -71,13 +71,42 @@ class CarryForward(unittest.TestCase):
         self.assertIn("X (high)", [m["name"] for m in models])
         self.assertNotIn("X (high with fallback)", [m["name"] for m in models])
 
-    def test_version_change_is_not_carried(self):
+    def test_minor_version_change_is_carried(self):
+        """5.0.1 的撤榜影子要留在 5.0.2 榜上：2026-11-25 换版正是影子全丢的那次。"""
+        self._snapshot("2026-11-16 08:00:00",
+                       [_row("Old (high)", "old", ver="5.0.1")])
+        current = [_row("New (high)", "new", ver="5.0.2")]
+        n, models = self._carry(current)
+        self.assertEqual(n, 1)
+        back = next(m for m in models if m["name"] == "Old (high)")
+        self.assertEqual(back["evaluation_version"], "5.0.1",
+                         "沿用行必须保留旧代次，渲染侧据此标出旧版本")
+        self.assertEqual(back["carried_asof"], "2026-11-16 08:00:00")
+        self.assertEqual(F.current_version_of(models), "5.0.2",
+                         "顶层代次只看现役行，不被影子拉成 None")
+
+    def test_major_version_change_is_not_carried(self):
         self._snapshot("2026-11-16 08:00:00",
                        [_row("Old (high)", "old", ver="4.3.2")])
         current = [_row("New (high)", "new")]
         n, models = self._carry(current)
         self.assertEqual(n, 0)
         self.assertEqual([m["name"] for m in models], ["New (high)"])
+
+    def test_foreign_carry_is_excluded_from_current_generation(self):
+        """跨小版本的沿用行只画影子：不参与梯队/前沿/图例统计。"""
+        self._snapshot("2026-11-16 08:00:00",
+                       [_row("Old (high)", "old", index=99, ver="5.0.1")])
+        current = [_row("New (high)", "new", index=40, ver="5.0.2")]
+        self._carry(current)
+        self.assertEqual([m["name"] for m in F.current_generation(current)],
+                         ["New (high)"])
+        same = [_row("Same (high)", "same", index=41, ver="5.0.2"),
+                dict(_row("Kept (high)", "kept", index=39, ver="5.0.2"),
+                     carried_asof="2026-11-16 08:00:00")]
+        self.assertEqual([m["name"] for m in F.current_generation(same)],
+                         ["Same (high)", "Kept (high)"],
+                         "同版本的沿用行仍按旧口径参与统计")
 
     def test_row_still_on_board_is_not_duplicated(self):
         self._snapshot("2026-11-16 08:00:00", [_row("Keep (high)", "keep")])
