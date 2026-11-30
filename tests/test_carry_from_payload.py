@@ -46,8 +46,16 @@ class CarryFromPayload(unittest.TestCase):
         self.assertEqual(F.carry_from_payload(models, previous, NOW), 1)
         self.assertEqual(models[-1]["carried_asof"], "2026-11-17 18:24:43")
 
-    def test_version_change_and_window_are_not_carried(self):
-        models = [_model("Acme Sol 5.5 (high)")]
+    def test_minor_version_change_is_carried(self):
+        """公开站换小版本时也要接影子；沿用行保留旧代次，顶层代次仍取现役行。"""
+        models = [_model("Acme Sol 5.5 (high)", ver="5.0.2")]
+        previous = _previous([_model("Acme Sol 5.1 (high)", ver="5.0.1")])
+        self.assertEqual(F.carry_from_payload(models, previous, NOW), 1)
+        self.assertEqual(models[-1]["evaluation_version"], "5.0.1")
+        self.assertEqual(F.current_version_of(models), "5.0.2")
+
+    def test_major_version_change_and_window_are_not_carried(self):
+        models = [_model("Acme Sol 5.5 (high)", ver="5.0.2")]
         self.assertEqual(F.carry_from_payload(
             models, _previous([_model("Old (high)", ver="4.9.0")]), NOW), 0)
         self.assertEqual(F.carry_from_payload(

@@ -33,6 +33,9 @@
   /* 悬停高亮：与 render_scatter_svg.HOVER_CSS 同一份，勿改一边 */
   .mk{cursor:pointer}
   .mk.hi circle{stroke-width:2.2;stroke-opacity:1}
+  .sweet-glow{pointer-events:none}
+  .sweet-ring{display:none;pointer-events:none}
+  .mk.hi .sweet-ring{display:inline}
   /* 沿用回来的行平时半透明（读数旧、只是给个上下文），指到就恢复正常不透明度：
      高亮状态必须能读准，否则"点进去了还是灰的"会被当成没数据。 */
   .mk.carr{opacity:.6}
@@ -142,7 +145,12 @@
      放在页面级而不是散点 SVG 字符串里，免得污染"气泡数 = 模型数"这类结构判据。 -->
 <svg width="0" height="0" aria-hidden="true" style="position:absolute">
   <defs><clipPath id="bubclip" clipPathUnits="objectBoundingBox">
-    <circle cx=".5" cy=".5" r=".5"/></clipPath></defs>
+    <circle cx=".5" cy=".5" r=".5"/></clipPath>
+    <radialGradient id="sweetGlow">
+      <stop offset="0%" stop-color="#E8B33A" stop-opacity=".55"/>
+      <stop offset="60%" stop-color="#E8B33A" stop-opacity=".16"/>
+      <stop offset="100%" stop-color="#E8B33A" stop-opacity="0"/>
+    </radialGradient></defs>
 </svg>
 <div class="wrap">
 
@@ -166,7 +174,7 @@
     <h2 id="scatter-title">速度与成本性价比定位图</h2>
     <div class="tools">
       <label class="ck"><input type="checkbox" id="sizebytask" role="switch" aria-checked="false" /> 圆面积：TPS / 任务耗时（越快越大）</label>
-      <label class="ck" id="penaltywrap" hidden><input type="checkbox" id="penalizelow" role="switch" aria-checked="false" /> 全局低分惩罚</label>
+      <label class="ck" id="penaltywrap" hidden><input type="checkbox" id="penalizelow" role="switch" aria-checked="false" /> 甜区缩放</label>
     </div>
     <div id="scatterwrap"></div>
     <div class="note">
@@ -178,10 +186,9 @@
       <b>虚线描边 + 外套同心环带的气泡 = 同族推估值</b>（不是实测，环带宽度 = 参照实测散布，表格里标「估」）：同一族的其它档已测、只缺这一档时，按智能指数在相邻两档之间插值；
       这些点不参与 Pareto 前沿的计算。悬停可看它是怎么推的。
       <b>中心只给一层淡色填充、外套环带的最小圆点 = 同级能力参照带</b>（表格里标「带」）：连同族也推不出时的兜底，只给「智能指数相邻的那些实测模型跑出的速度范围」，
-      <b>「沿用 MM-DD」= 这一行已被榜单撤下</b>，按最后一次实测值留在图上（判据：现役行里<b>没有任何一行</b>在
-      指数≥、每任务成本≤、速度≥ 三项上全面优于它——换版不等于旧模型没价值，实测例：新代次指数与成本更好、
-      速度却从 74 tok/s 掉到 51）。缺任一项就不能用来证明"全面优于"，所以缺数据的行不会被判为被取代；
-      最长沿用 30 天，过期即不再沿用。
+      <b>「沿用 MM-DD」= 这一行已被榜单撤下</b>，按最后一次实测值留在图上（判据：同一大版本评测里见过它，
+      最长沿用 30 天，过期即不再沿用；撤榜不等于没价值——新代次指数与成本更好、速度却从 74 tok/s 掉到 51 的实测例）。
+      跨小版本沿用时会标出<b>旧评测版本</b>，这些点只画影子、不参与当前代的梯队、前沿、收缩与图例统计。
       <b>刻意不给中心值</b>——那是别家同级能力的分布，不是这个模型的估计；同样不参与前沿，也不进任何判据。
     </div>
   </div>
@@ -248,7 +255,9 @@
   // 而不是替一件没证据的事下结论。
   const HAS_PAYLOAD = typeof window.MODEL_DATA === 'object' && window.MODEL_DATA !== null;
   const D = window.MODEL_DATA || {};
-  const evaluationVersion = String(D.evaluation_version || '').replace(/^v/, '').replace(/\.0$/, '');
+  const currentEvalVersion = String((((D.versions || {}).evaluation || {}).current)
+                                    || D.evaluation_version || '');
+  const evaluationVersion = currentEvalVersion.replace(/^v/, '').replace(/\.0$/, '');
   document.getElementById('scatter-title').textContent = '速度与成本性价比定位图'
     + (evaluationVersion ? ` v${evaluationVersion}` : '');
   const MODELS = D.models || [];
@@ -324,11 +333,18 @@
   }
   const progressText = m => {
     const ok = typeof m.progress_index === 'number' && Number.isFinite(m.progress_index);
-    const iv = String(m.evaluation_version || D.evaluation_version || '').replace(/^v/, '').replace(/\.0$/, '');
+    const iv = String(m.evaluation_version || currentEvalVersion || '').replace(/^v/, '').replace(/\.0$/, '');
     const pv = String(m.progress_version || '').replace(/^v/, '');
     return `智能指数${iv ? 'v'+iv : ''} / 历史参照${pv ? 'v'+pv : ''}：${m.index} / ${ok ? fmt(m.progress_index,0) : '—'}`;
   };
-  const progressVersion = String(MODELS.find(m => m.progress_version)?.progress_version || '').replace(/^v/, '');
+  // 版本比较只去 v 前缀（与 versions.py 的 normalize 同义），不拿展示用的去尾零串比较。
+  const normVer = v => String(v || '').trim().replace(/^v/i, '');
+  // 沿用点必须说清旧读数来自哪一版：跨小版本后数值不可比，不能写成「评测版本未变」。
+  const carryTip = m => `沿用 ${String(m.carried_asof).slice(5,10)} 的实测值：已从榜单撤下，`
+    + (normVer(m.evaluation_version) && normVer(m.evaluation_version) !== normVer(currentEvalVersion)
+       ? `评测版本 ${normVer(m.evaluation_version)}` : '评测版本未变');
+  const progressVersion = String(MODELS.find(m => m.progress_version)?.progress_version
+    || ((D.versions || {}).progress || {}).current || '').replace(/^v/, '');
   document.getElementById('score-heading').textContent = `智能指数${evaluationVersion ? 'v'+evaluationVersion : ''} / 历史参照${progressVersion ? 'v'+progressVersion : ''}`;
 
   // 全页共用的 HTML 转义：模型名/厂商名来自对 AA 页面的抓取，or_id 来自 OpenRouter
@@ -488,18 +504,23 @@
   };
   let sizeByTask = loadSizeMode();
 
-  /* ---- 全局低分惩罚：只消费爬虫发布的 λ，绝不在看板里重拟合 ---- */
+  /* ---- 甜区缩放：只消费爬虫发布的 λ 与参考点，绝不在看板里重拟合 ---- */
   // 同一份数据在状态栏与看板必须给出同一个倍率，所以这里只做一次幂运算：
-  //   factor = (index / global_max_index) ** λ
-  // 拟合（同族锚点、最小二乘、剔除明确不推理的档）全在 task_size.py 里做一次。
+  //   factor = (index / reference_index) ** λ
+  // 参考点是三维均衡的「甜区」（task_size.balanced_reference），不再是单点最高分；
+  // 旧载荷没有 reference_index 时回退 global_max_index。拟合全在 task_size.py 做一次。
   // 旧载荷没有这块 → PENALTY_READY=false，开关禁用并在说明里讲明，不假装收缩过。
   const PENALTY_KEY = 'modelradar.dashboard.lowPenalty.v1';
   const PENALTY = (D.task_size_penalty && typeof D.task_size_penalty === 'object')
     ? D.task_size_penalty : null;
   const PENALTY_LAMBDA = PENALTY ? metricNum(PENALTY.lambda) : null;
-  const PENALTY_GMAX = PENALTY ? metricNum(PENALTY.global_max_index) : null;
+  const PENALTY_REF = PENALTY
+    ? (metricNum(PENALTY.reference_index) ?? metricNum(PENALTY.global_max_index))
+    : null;
+  const PENALTY_TPS_CAP = PENALTY ? (metricNum(PENALTY.tps_weight_cap) ?? .5) : .5;
+  const SWEET_GLOW_MIN = .1;
   const PENALTY_READY = PENALTY_LAMBDA !== null && PENALTY_LAMBDA > 0
-    && PENALTY_GMAX !== null && PENALTY_GMAX > 0;
+    && PENALTY_REF !== null && PENALTY_REF > 0;
   const loadLowPenalty = () => {
     try { return localStorage.getItem(PENALTY_KEY) === 'on'; }
     catch (e) { return false; }
@@ -514,7 +535,10 @@
     if (!PENALTY_READY) return 1;
     const v = metricNum(m && m.index);
     if (v === null || v <= 0) return 1;
-    return Math.min(1, Math.pow(v / PENALTY_GMAX, PENALTY_LAMBDA));
+    // TPS 保护是单边的：只把中位以上的高 TPS 从分数收缩里拉回来，不额外罚慢模型。
+    const tw = metricNum(m && m.tps_weight);
+    const w = tw === null ? 1 : Math.min(1 + PENALTY_TPS_CAP, Math.max(1, tw));
+    return Math.min(1, Math.pow(v / PENALTY_REF, PENALTY_LAMBDA) * w);
   };
 
   /* ---- 图例：按智能梯队 → 离 Pareto 前沿距离排（两个键都由爬虫算好） ---- */
@@ -561,7 +585,7 @@
     return Math.round(2 * Math.max(0.2 * LEG_R_MAX,
                                    Math.min(LEG_R_MAX, LEG_R_MAX * Math.sqrt(taskAreaOf(u) * f))));
   };
-  // 当前这一档要给半径乘的倍率：只在"任务模式 + 用户打开低分惩罚 + 载荷有可用 λ"时生效。
+  // 当前这一档要给半径乘的倍率：只在"任务模式 + 用户打开甜区缩放 + 载荷有可用 λ"时生效。
   const penaltyFactorFor = m => (sizeByTask && lowPenaltyOn && PENALTY_READY)
     ? sizeFactorOf(m) : 1;
 
@@ -579,7 +603,7 @@
       const miss = sizeByTask && task === null;
       // 面积编码：默认沿用 tok/s 的 r2px；任务模式用与散点同一套 u/areaFraction，
       // 只把画布半径换成图例的 LEG_R_MAX，保证图例与图上的大小关系一致。
-      // 低分惩罚开启时乘同一个全局倍率，图例里的圆也必须跟着缩，否则两边比例对不上。
+      // 甜区缩放开启时乘同一个全局倍率，图例里的圆也必须跟着缩，否则两边比例对不上。
       const d = sizeByTask ? taskLegendD(task, dom, penaltyFactorFor(m))
                            : Math.round(r2px(m.tok_s)*2);
       const fs = Math.max(9, d*0.16);
@@ -663,7 +687,7 @@
       el.dataset.sizePenalty = pen ? '1' : '0';
       el.dataset.sizePenaltyReady = PENALTY_READY ? '1' : '0';
       el.dataset.sizePenaltyLambda = PENALTY_READY ? String(PENALTY_LAMBDA) : '';
-      el.dataset.sizePenaltyMaxIndex = PENALTY_READY ? String(PENALTY_GMAX) : '';
+      el.dataset.sizePenaltyRefIndex = PENALTY_READY ? String(PENALTY_REF) : '';
     });
   }
 
@@ -698,6 +722,17 @@
       const img = p.logo_local && !missTask
         ? `<image href="data/${p.logo_local}" x="${px(p.apt_usd)-r}" y="${py(p.index)-r}" width="${r*2}" height="${r*2}" preserveAspectRatio="xMidYMid meet" clip-path="url(#bubclip)" pointer-events="none" style="${ringInk(p)}"/>`
         : '';
+      const aboveSweet = sizeByTask && lowPenaltyOn && PENALTY_READY
+        && !p.carried_asof && typeof p.index === 'number' && p.index > PENALTY_REF;
+      const tpsReward = metricNum(p.tps_reward) ?? 0;
+      // 常驻只留柔光；虚线金环只在悬停（.mk.hi）时出现，避免高分区叠一圈硬边。
+      const sweetGlow = aboveSweet && tpsReward >= SWEET_GLOW_MIN
+        ? `<circle class="sweet-glow" cx="${px(p.apt_usd)}" cy="${py(p.index)}" r="${r+8+8*tpsReward}" fill="url(#sweetGlow)" fill-opacity="${(0.18+0.42*tpsReward).toFixed(2)}"/>`
+        : '';
+      const sweetRing = aboveSweet
+        ? `<circle class="sweet-ring" cx="${px(p.apt_usd)}" cy="${py(p.index)}" r="${r+4+4*tpsReward}" fill="none" stroke="#E8B33A" stroke-dasharray="3 3" stroke-opacity=".95" display="none" style="stroke-width:${(1.6+0.8*tpsReward).toFixed(2)}"/>`
+        : '';
+      const sweetAttr = aboveSweet ? ` data-sweet="1" data-tps-reward="${tpsReward}"` : '';
       const rng = !sizeByTask && ((est && p.tok_s_est_range) ? p.tok_s_est_range : band);
       const ring = rng ? (() => {
         const rh = Math.max(R_MIN, SCAT_R_MAX*Math.sqrt(rng[1]/tmax));
@@ -718,8 +753,10 @@
         : (tipBand ? tipBand[0]+'–'+tipBand[1]+' t/s（'+(p.tok_s_band_note||'同级能力参照带')+'）'
                   : '无 tok/s 数据（占位尺寸）'))}`
         + (missTask ? ' · 无任务耗时（最小空心圆，速度不参与大小）' : '')
-        + (p.carried_asof ? `（沿用 ${String(p.carried_asof).slice(5,10)} 的实测值：已从榜单撤下，`
-                           + `评测版本未变）` : '');
+        + ((metricNum(p.tps_weight) ?? 1) > 1.0001
+            ? ` · TPS 保护 ×${(metricNum(p.tps_weight) ?? 1).toFixed(2)}` : '')
+        + (aboveSweet ? ` · 高于甜区（TPS 奖励 +${tpsReward.toFixed(2)}，悬停看金环）` : '')
+        + (p.carried_asof ? `（${carryTip(p)}）` : '');
       const fill = missTask ? 'none' : ringBg(p);
       const fillOp = missTask ? '' : ` fill-opacity="${band?'.28':(est?'.4':'.55')}"`;
       const dash = (!sizeByTask && (est || band)) ? ' stroke-dasharray="3 2.5"' : '';
@@ -734,7 +771,7 @@
           // 生效中的面积倍率：判据据此验"跨族同一 λ"，不必反解像素半径。
           + (penaltyFactorFor(p) !== 1 ? ` data-size-penalty="${penaltyFactorFor(p).toFixed(4)}"` : '')
         : '';
-      return `<g class="mk${est?' est':''}${band?' band':''}${p.carried_asof?' carr':''}${missTask?' taskmiss':''}" data-k="${escT(gk(p))}"${est?' data-est="1"':''}${band?' data-band="1"':''}${p.carried_asof?' data-carry="'+escT(String(p.carried_asof).slice(0,10))+'"':''}${taskAttrs}>${ring}<circle cx="${px(p.apt_usd)}" cy="${py(p.index)}" r="${r}" fill="${fill}"${fillOp} stroke="${ringEdge(p)}" stroke-opacity=".95"${dash}><title>${escT(tip)}</title></circle>
+      return `<g class="mk${est?' est':''}${band?' band':''}${p.carried_asof?' carr':''}${missTask?' taskmiss':''}" data-k="${escT(gk(p))}"${est?' data-est="1"':''}${band?' data-band="1"':''}${p.carried_asof?' data-carry="'+escT(String(p.carried_asof).slice(0,10))+'"':''}${sweetAttr}${taskAttrs}>${ring}${sweetGlow}${sweetRing}<circle cx="${px(p.apt_usd)}" cy="${py(p.index)}" r="${r}" fill="${fill}"${fillOp} stroke="${ringEdge(p)}" stroke-opacity=".95"${dash}><title>${escT(tip)}</title></circle>
         ${img}
         </g>`;
     }).join('');
@@ -799,12 +836,12 @@
       const pen = sizeByTask && lowPenaltyOn && PENALTY_READY;
       let cap = sizeByTask
         ? (pen
-            ? '气泡面积 = 任务耗时映射面积 × 低分惩罚（全图统一 λ，同分同倍率）'
+            ? '气泡面积 = 任务耗时面积 × 甜区缩放（分数偏差 × TPS 保护，离前沿越近权重越大）；高于甜区用柔光，悬停看金环'
             : '气泡面积 = 任务耗时（对数映射，任务越快面积越大；缺任务耗时的点为最小空心圆）')
         : '气泡面积 = 输出 tok/s（面积正比于速度，故半径取 √）';
-      // 开关存在但载荷没参数时必须明说，否则用户点了没变化却以为已经收缩。
+      // 开关存在但载荷没参数时必须明说，否则用户点了没变化却以为已经缩放。
       if (sizeByTask && lowPenaltyOn && !PENALTY_READY)
-        cap += '（本次载荷无收缩参数，按原比例显示）';
+        cap += '（本次载荷无缩放参数，按原比例显示）';
       sizeCaption.textContent = cap;
     }
     if (legendTitle) {
@@ -958,7 +995,7 @@
         <td><div class="mcell">${logo||`<span style="opacity:.5">${init}</span>`}
           <span class="nm">${escT(m.name)}</span><span class="cr">${escT(m.creator||'')}</span>
           ${m.dl_index!==null&&m.dl_index!==undefined?'<span class="tag" title="DataLearner 国内镜像分数">DL '+m.dl_index+'</span>':''}
-          ${m.carried_asof?'<span class="tag" title="沿用 '+escT(m.carried_asof)+' 的实测值：已从榜单撤下，但没有任何现役行在指数/成本/速度上全面优于它">沿用 '+escT(String(m.carried_asof).slice(5,10))+'</span>':''}</div></td>
+          ${m.carried_asof?'<span class="tag" title="'+escT(carryTip(m))+'">沿用 '+escT(String(m.carried_asof).slice(5,10))+'</span>':''}</div></td>
         <td>${m.index??'—'} / ${typeof m.progress_index === 'number' ? fmt(m.progress_index,0) : '—'}</td>
         <td>$${fmt(m.apt_usd,4)}</td>
         <td${taskNoteOf(m) ? ` title="${escT('任务耗时 ' + taskTextOf(m) + '（' + taskNoteOf(m) + '）')}"` : ''}>${taskTextOf(m)}</td>

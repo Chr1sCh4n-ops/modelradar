@@ -362,7 +362,8 @@ for (const kind of ['normal', 'degraded', 'stale', 'empty', 'nopayload', 'bandpl
   console.log(`  图例圆 ${rings} · 散点气泡 ${circles} · 表格行 ${rows} · 变动卡 ${CHG.length} 字符`);
 
   if (kind === 'normal' || kind === 'nopayload') {
-    const ver = noPayload ? '' : String(D.evaluation_version || '')
+    const ver = noPayload ? '' : String(
+      (((D.versions || {}).evaluation || {}).current) || D.evaluation_version || '')
       .replace(/^v/, '').replace(/\.0$/, '');
     const want = '速度与成本性价比定位图' + (ver ? ` v${ver}` : '');
     ok('标题按评测版本动态标注（5.0→v5，其他小数原样）',
@@ -409,14 +410,23 @@ for (const kind of ['normal', 'degraded', 'stale', 'empty', 'nopayload', 'bandpl
     // "同一份数据、两张图、两条不一样的金线"（违反"判据单点定义"）的形态。
     const isEstM = m => !!m.tok_s_est && !m.tok_s;
     const isBandM = m => !m.tok_s && !m.tok_s_est && !!m.tok_s_band;
+    // 跨小版本的沿用行（carried_asof 且版本与顶层不同）只画影子：爬虫已把它们排除出
+    // 前沿/梯队/收缩/图例，这里的独立复算必须用同一条口径，否则会把影子当成现役点。
+    const TOP_VER = String((((D.versions || {}).evaluation || {}).current)
+                           || D.evaluation_version || '');
+    const normVer = v => String(v || '').trim().replace(/^v/i, '');
+    const FOREIGN = m => !!m.carried_asof
+      && normVer(m.evaluation_version) !== normVer(TOP_VER);
+    const CURRENT = m => !FOREIGN(m);
     const expectFront = D.models
-      .filter(m => m.index !== null && m.apt_usd > 0 && !isEstM(m) && !isBandM(m))
+      .filter(m => CURRENT(m) && m.index !== null && m.apt_usd > 0 && !isEstM(m) && !isBandM(m))
       .slice().sort((a, b) => a.apt_usd - b.apt_usd)
       .reduce((acc, m) => (acc.some(q => q.index >= m.index) ? acc : acc.concat(m)), []);
     const goldPts = ((S.match(/<polyline points="([^"]*)" fill="none" stroke="#e3b341"/) || [])[1] || '');
     const drawn = (goldPts.match(/[\d.]+,[\d.]+/g) || []).length;
     ok('前沿点集 = Python 口径（推估点与参照带都不参与）', drawn === expectFront.length,
        `图上 ${drawn} 点，应为 ${expectFront.length} 点`);
+
 
     // ↓ 前沿与梯队现在由爬虫算一次、两张渲染面只消费。"只消费"这条改动会把任何算错的金线
     //   一路放过，所以这里必须**独立复算**来验它的标记与字段，而不是信它自己。
@@ -425,12 +435,13 @@ for (const kind of ['normal', 'degraded', 'stale', 'empty', 'nopayload', 'bandpl
     ok('payload 的 on_frontier = 独立复算的前沿集合',
        flagFront.join('|') === expectFront.map(key).sort().join('|'),
        `标了 ${flagFront.length} 点，独立复算 ${expectFront.length} 点`);
-    const plottable = D.models.filter(m => m.index !== null && m.apt_usd > 0);
+    const plottable = D.models.filter(m => CURRENT(m) && m.index !== null && m.apt_usd > 0);
     // 场景人为加的行不在爬虫算过的名单里（渲染后才塞进来），复算梯队/聚合值必须排除它们，
     // 否则会把"场景加的"当成"爬虫漏算的"。
     const PRODUCED = m => !/^(plantedband|plantedest)$/.test(String(m.series_key || ''));
     const TOL = D.tier_tolerance_points ?? null;
-    const expLadder = ladderOf(D.models.filter(PRODUCED).map(m => m.index), TOL ?? 1);
+    const expLadder = ladderOf(D.models.filter(m => PRODUCED(m) && CURRENT(m))
+                                     .map(m => m.index), TOL ?? 1);
     ok('可画点都带 cap_band / dist_front（缺字段=渲染面无序可消费）',
        plottable.length === 0 || plottable.every(m => Number.isInteger(m.cap_band)
                                && typeof m.dist_front === 'number'),
@@ -440,9 +451,9 @@ for (const kind of ['normal', 'degraded', 'stale', 'empty', 'nopayload', 'bandpl
        TOL === 1 && JSON.stringify(D.tier_bands) === JSON.stringify(expLadder),
        `爬虫 ${JSON.stringify((D.tier_bands || []).slice(0, 3))} vs 复算 ${JSON.stringify(expLadder.slice(0, 3))}`);
     ok('每个模型的 cap_band = 它分数在阶梯里的级号',
-       D.models.filter(m => PRODUCED(m) && m.index != null)
+       D.models.filter(m => PRODUCED(m) && CURRENT(m) && m.index != null)
           .every(m => m.cap_band === rankOf(m.index, expLadder)),
-       D.models.filter(m => PRODUCED(m) && m.index != null &&
+       D.models.filter(m => PRODUCED(m) && CURRENT(m) && m.index != null &&
          m.cap_band !== rankOf(m.index, expLadder)).slice(0, 3)
          .map(m => `${m.name}:${m.index}→${m.cap_band}(应 ${rankOf(m.index, expLadder)})`).join(' '));
     ok('梯队确实由分数分布切出：级内不超窗口、级间确实超出窗口、且铺满所有分数',
@@ -468,7 +479,8 @@ for (const kind of ['normal', 'degraded', 'stale', 'empty', 'nopayload', 'bandpl
     const useUsage = !!(D.usage && D.usage.ok);
     const agg = (D.legend || []).map(r => {
       const ms = D.models.filter(m => m.creator === r.creator && m.index != null
-                                      && typeof m.dist_front === 'number' && PRODUCED(m));
+                                      && typeof m.dist_front === 'number' && PRODUCED(m)
+                                      && CURRENT(m));
       const used = ms.map(m => {
         if (!useUsage) return [m.index, m];
         const u = m.usage_balanced;
@@ -477,10 +489,10 @@ for (const kind of ['normal', 'degraded', 'stale', 'empty', 'nopayload', 'bandpl
       const sw = used.reduce((s, [w]) => s + w, 0);
       const sd = used.reduce((s, [w, m]) => s + w * m.dist_front, 0);
       const plotted = D.models.filter(m => m.creator === r.creator && m.index != null
-                                           && m.apt_usd > 0 && PRODUCED(m));
+                                           && m.apt_usd > 0 && PRODUCED(m) && CURRENT(m));
       const bests = plotted.map(m => m.index);
       const bestsAll = D.models.filter(m => m.creator === r.creator && m.index != null
-                                            && PRODUCED(m)).map(m => m.index);
+                                            && PRODUCED(m) && CURRENT(m)).map(m => m.index);
       return { creator: r.creator, band: r.band, orig: r.dist_weighted,
                w: sw ? +(sd / sw).toFixed(4) : null, uw: used.length,
                usage_rows: r.usage_rows, plotted: r.plotted,
@@ -502,7 +514,8 @@ for (const kind of ['normal', 'degraded', 'stale', 'empty', 'nopayload', 'bandpl
     ok('图例梯队只认可画点：不可画的高分不能抬档，但仍记在 best_index_all',
        agg.every(r => r.best_field === r.best && r.best_all_field === r.best_all
                       && r.plotted === D.models.filter(m => m.creator === r.creator
-                           && m.index != null && m.apt_usd > 0 && PRODUCED(m)).length),
+                           && m.index != null && m.apt_usd > 0 && PRODUCED(m)
+                           && CURRENT(m)).length),
        agg.filter(r => r.best_field !== r.best || r.best_all_field !== r.best_all)
           .map(r => `${r.creator} best=${r.best_field}/${r.best} all=${r.best_all_field}/${r.best_all}`).join(' '));
     const lgSorted = (() => {
@@ -1137,7 +1150,8 @@ for (const kind of ['normal', 'degraded', 'stale', 'empty', 'nopayload', 'bandpl
   const titles = [...S.matchAll(/<title>([^<]*)<\/title>/g)].map(m => m[1]);
   const missingTip = without ? titles.find(t => t.startsWith(esc(without.name) + ' ·')) || '' : '';
   const labelOf = m => {
-    const iv = String(m.evaluation_version || D.evaluation_version || '')
+    const iv = String(m.evaluation_version
+      || (((D.versions || {}).evaluation || {}).current) || D.evaluation_version || '')
       .replace(/^v/, '').replace(/\.0$/, '');
     const pv = String(m.progress_version || '').replace(/^v/, '');
     return `智能指数${iv ? 'v'+iv : ''} / 历史参照${pv ? 'v'+pv : ''}`;
@@ -1304,6 +1318,11 @@ if (chartPath && existsSync(chartPath)) {
   ok('状态栏图前沿点集 = 同一份 payload 的 Python 口径',
      (chGold.match(/[\d.]+,[\d.]+/g) || []).length === chFrontExp.length,
      `图上 ${(chGold.match(/[\d.]+,[\d.]+/g) || []).length} 点，应为 ${chFrontExp.length} 点`);
+  ok('状态栏只有柔光 + 悬停金环',
+     /class="sweet-glow"/.test(CH)
+     && /class="sweet-ring"[^>]*display="none"/.test(CH)
+     && /\[data-sweet-mode="1"\] \.mk\.hi \.sweet-ring/.test(CH));
+
   // 同上：金线要按几何比。带/推估点当天被支配时，只比点数会漏掉"忘了排除"这种变异。
   const chNonReal = [...CH.split('<g class="mk band"').slice(1), ...CH.split('<g class="mk est"').slice(1)]
     .map(b => { const m = b.slice(0, b.indexOf('</g>')).match(/cx="([\d.]+)" cy="([\d.]+)"/); return m ? `${m[1]},${m[2]}` : ''; });
@@ -2997,8 +3016,12 @@ if (D0.models.length) {
         rowsBad.push(`${k}：历史卡必须写明沿用日期和新版变化中位，不展开档位`);
       continue;
     }
-    if (lines.length !== ps.length + 3)
-      rowsBad.push(`${k}：${lines.length} 行 ≠ ${ps.length} 档 + 3 表头/列名`);
+    // 沿用档的行尾带「· 沿用 MM-DD」，长档位名会把它折成下一行；折出来的只是标记本身，
+    // 不是多一档。只放行这种纯粹由沿用标记折出的续行。
+    const carryWraps = lines.slice(3).filter(l => /^·\s*沿用 \d\d-\d\d$/.test(l)).length;
+    if (lines.length !== ps.length + 3 + carryWraps)
+      rowsBad.push(`${k}：${lines.length} 行 ≠ ${ps.length} 档 + 3 表头/列名` +
+                   (carryWraps ? `（含 ${carryWraps} 行沿用标记折行）` : ''));
     // 列名跟着数据走：整族都没有思考时间/前摇时，生产端故意不写这两列
     //（写"—"会被读成实测 0）。所以期望值按该族 <title> 里到底有没有这两项来定，
     // 而不是钉死一份"永远六列"的串。
@@ -3073,12 +3096,19 @@ if (D0.models.length) {
   // ③ 综述卡：每厂一张、按系列一行、数字与最优档都独立复算
   const byV = {};
   const historyKeys = new Set(mkG.filter(m => m.attrs['data-history-for']).map(m => m.attrs['data-k']));
+  // 综述卡只按现役点复算：跨小版本的沿用影子不参与该厂的范围/中位/最优档。
+  const POP_VER = String((((D0.versions || {}).evaluation || {}).current)
+                         || D0.evaluation_version || '');
+  const POP_CURRENT = m => !(m.carried_asof
+    && String(m.evaluation_version || '').trim().replace(/^v/i, '')
+       !== String(POP_VER).trim().replace(/^v/i, ''));
   const popFront = new Set(D0.models.filter(m => m.index != null && m.apt_usd > 0
-    && !historyKeys.has(m.series_key) && !m.tok_s_est && !m.tok_s_band)
+    && !historyKeys.has(m.series_key) && POP_CURRENT(m) && !m.tok_s_est && !m.tok_s_band)
     .sort((a,b) => a.apt_usd - b.apt_usd || b.index - a.index || a.name.localeCompare(b.name))
     .reduce((points, m) => points.length && points.at(-1).index >= m.index ? points : [...points, m], [])
     .map(m => m.name));
-  D0.models.filter(m => m.index !== null && m.apt_usd > 0 && !historyKeys.has(m.series_key)).forEach(m => {
+  D0.models.filter(m => m.index !== null && m.apt_usd > 0 && !historyKeys.has(m.series_key)
+                     && POP_CURRENT(m)).forEach(m => {
     const c = m.creator || '其他';
     (byV[c] = byV[c] || []).push(m);
   });
@@ -3591,6 +3621,47 @@ ok('两面都没把 .toplayer 设成不可命中',
      && restored.__mrWindow.__mrTest.getSizeMode() === 'task' && writes.length === before);
   s.penalizelow.onchange({target: {checked: false}});
   ok('关闭惩罚后任务图逐字恢复，坐标与排序不变', s.scatterwrap.innerHTML === unpenalized);
+  data.task_size_penalty = {lambda: 2, reference_index: 50, global_max_index: 100};
+  const ref = render(data, false, null, storage);
+  const refApi = ref.__mrWindow.__mrTest;
+  ok('参考点优先于最高分：50 分不缩，25 分按 (25/50)^2 缩',
+     refApi.sizeFactorOf({index: 50}) === 1
+     && refApi.sizeFactorOf({index: 25}) === .25
+     && refApi.sizeFactorOf({index: 100}) === 1);
+  ref.sizebytask.onchange({target: {checked: true}});
+  ref.penalizelow.onchange({target: {checked: true}});
+  const sweetCount = (ref.scatterwrap.innerHTML.match(/data-sweet="1"/g) || []).length;
+  const expectSweet = D0.models.filter(m => m.index !== null && m.apt_usd > 0
+    && !m.carried_asof && m.index > 50).length;
+  ok('高于甜区加金环，面积仍为满尺寸',
+     sweetCount === expectSweet && refApi.sizeFactorOf({index: 60}) === 1,
+     `${sweetCount} / ${expectSweet}`);
+  const sweetGroups = [...ref.scatterwrap.innerHTML.matchAll(
+    /<g [^>]*data-sweet="1" data-tps-reward="([^"]*)"[^>]*>([\s\S]*?)<\/g>/g)];
+  const radiusOf = attrs => +(((attrs || '').match(/\br="([\d.]+)"/) || [])[1] || 0);
+  const bonusOk = sweetGroups.every(([, pct, body]) => {
+    const circles = [...body.matchAll(/<circle([^>]*)>/g)].map(m => m[1]);
+    const ring = circles.find(a => a.includes('sweet-ring'));
+    const node = circles.find(a => !a.includes('sweet-ring') && !a.includes('sweet-glow'));
+    return ring && node
+      && Math.abs(radiusOf(ring) - radiusOf(node) - (4 + 4 * +(pct || 0))) < 1e-6;
+  });
+  ok('悬停金环加成 = 4 + 4×TPS 奖励', bonusOk && sweetGroups.length === expectSweet,
+     `${sweetGroups.length} / ${expectSweet}`);
+  const glowCount = (ref.scatterwrap.innerHTML.match(/class="sweet-glow"/g) || []).length;
+  ok('常驻只留柔光，金环默认隐藏',
+     glowCount > 0 && /class="sweet-ring"[^>]*display="none"/.test(ref.scatterwrap.innerHTML),
+     `柔光 ${glowCount} 个`);
+
+  const tpsData = JSON.parse(JSON.stringify(D0));
+  tpsData.task_size_penalty = {lambda: 2, reference_index: 50, global_max_index: 100,
+    tps_weight_cap: .5};
+  const t = render(tpsData, false, null, storage);
+  const tApi = t.__mrWindow.__mrTest;
+  ok('TPS 权重只减少缩小：25 分 1.0→.25，1.5→.375',
+     tApi.sizeFactorOf({index: 25}) === .25
+     && tApi.sizeFactorOf({index: 25, tps_weight: 1.5}) === .375
+     && tApi.sizeFactorOf({index: 50, tps_weight: 1.5}) === 1);
   delete data.task_size_penalty;
   const legacy = render(data, false, null, storage);
   legacy.sizebytask.onchange({target: {checked: true}});

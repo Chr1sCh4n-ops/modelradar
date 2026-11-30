@@ -68,7 +68,16 @@ HTML 解析走标准库；Progress 的官方公开 AES-GCM 数据包使用 `cryp
 来源：2026-11-04 用户要求小版本连续比较，仅首位大版本变化重建比较基线。
 例如 5.0、5.0.1 和 5.1 继续使用原有差分、累计、回溯及周变化规则，跨小版本明细标注双方版本。
 未知版本或不同大版本之间重建比较基线，不逐模型报评分和每任务成本涨跌。
-旧节点沿用仍要求完整版本一致，原始历史版本和保留期限不变。
+旧节点沿用按首位大版本判断：小版本换版（5.0.1→5.0.2）仍带影子，沿用行保留自己的
+`evaluation_version`，渲染侧标出旧版本；跨大版本不沿用。影子不参与当前代次的梯队、
+前沿、收缩与图例统计。原始历史版本和保留期限不变。
+
+**2026-11-30 起版本判断只走一处**：`versions.py` 的 `relation` 返回
+same / minor / major / unknown，四个策略函数分别给沿用（carry）、差分（diff）、
+旧版→新版同档对比（history）与现役统计（same）用。两侧都缺版本按老数据同一代处理，
+只有一侧缺版本才是 unknown。`payload.versions` 同时给出 evaluation 的
+current/previous/relation/carried 与 progress 的 current/contract，渲染面、看板、
+状态栏和回归判据只消费这一块；Progress 轴的 `v1` 统一规范化为 `1`。
 Progress 缺失不记为零，也不把一个型号最佳档的分数复制到其它档位。
 
 **2026-11-15 起榜单换成每个 release 一行**：Progress 与每任务耗时都只给 `release.slug`
@@ -201,25 +210,72 @@ u 按 log10 反比归一，和 x 轴成本轴用同一种对数压缩；面积�
 面积分数也等步下降（1→.52→.04）。原数据跨约 28 秒至 52 分钟，直接倒数会让慢任务圆过小；
 保留 .04 面积下限后，面积范围为 1:25、半径范围为 1:5，既能区分任务效率，也保留可见性。
 
-#### 全局低分惩罚（任务耗时模式下的第二级开关）
+#### 甜区缩放（任务耗时模式下的第二级开关；原全局低分惩罚）
 
 来源：2026-11-06 用户要求，任务耗时模式下低分档不该和满分档用同一条耗时曲线显得一样大，
-需要一个开关按"分数低就成比例缩小"整体收缩。**只有这一条附加视图**，不新增第三种气泡定义；
+需要一个开关按甜区基准整体缩放。**只有这一条附加视图**，不新增第三种气泡定义；
 开关只在任务耗时模式开启时出现，默认关闭，关掉再打开任务模式仍保留上次选择
 （状态栏存 UserDefaults，看板存自己的 `localStorage` 键）。
 
-收缩强度 λ 是**全图一个数**，由爬虫算一次后随载荷发布（`task_size_penalty`），两张渲染面只消费：
+缩放强度 λ 是**全图一个数**，由爬虫算一次后随载荷发布（`task_size_penalty`），两张渲染面只消费：
 
 ```
 同族锚点 = 分数最高的那一档（同分取最慢，再同取名字最大）
 x = ln(锚点分数 / 本档分数)
 y = ln((本档面积分数 / 锚点面积分数) / (本档 tok/s / 锚点 tok/s))
 λ = max(0, Σxy / Σx²)            无可用数据或分母为 0 时 λ = 0
-factor = clamp((index / global_max_index) ** λ, 0, 1)
+
+参考点 = 三维百分位 maximin：
+  r_i = 百分位(index, 越高越好)
+  r_c = 百分位(每任务成本, 越低越好)
+  r_t = 百分位(任务耗时, 越短越好)
+  b = min(r_i, r_c, r_t)          # 最弱的一项
+  参考点 = argmax b                # 并列按调和平均、index、成本、耗时、名字定序
+
+dist_front = 到「穿过所有前沿点的单调三次曲线」的最短距离
+front_scale = 非前沿 dist_front 的中位数
+prox = exp(-dist_front / front_scale)            # 前沿 = 1，越远越小
+tps_pct = 百分位(实测 tok/s, 越高越好)          # 只算当前代次的实测值
+tps_component = max(0, (tps_pct - 0.5) / 0.5)
+tps_reward = tps_component × prox
+tps_weight = 1 + 0.5 × tps_reward
+factor = clamp((index / reference_index) ** λ × tps_weight, 0, 1)
 radius = max(TASK_R_MIN, R_MAX * sqrt(area_fraction * factor))
+柔光半径 = r + 8 + 8 × tps_reward；透明度 0.18 + 0.42 × tps_reward（reward ≥ 0.1 常驻）
+悬停金环 = 基础 4 + 4 × tps_reward，虚线（仅高于甜区的现役点，悬停/聚焦时显示）
 ```
 
-- λ ≥ 0 是刻意的：只允许低分档变小，不允许把低分档放大成看着比高分档更大的球。
+- λ ≥ 0 是刻意的：只允许低于甜区的档变小，不允许把低分档放大成看着比高分档更大的球。
+- **TPS 参与缩放，但只减少缩小，且离前沿越近权重越大**：任务耗时和 TPS 相关，但相同
+  耗时下 TPS 仍可能差很多；TPS 高、又靠近 Pareto 前沿的模型，性价比、任务时间和输出
+  响应都更好。`tps_weight` 以全局实测 TPS 的中位数为界，只给中位以上的模型加成；加成
+  再乘 `exp(-dist_front/front_scale)`，到前沿的距离越远越小，最多 1.5 倍。它乘在分数
+  倍率上，再被 `min(1, …)` 夹住：高 TPS 的低分档少缩，不会被放大到超过满尺寸。只用
+  实测 TPS，推估/参照带不参与。
+- **距离参考是一条穿过所有前沿点的单调三次曲线，只在计算里用**：显示的金色 Pareto
+  线仍是精确前沿；`on_frontier` 也仍由精确支配关系决定。平滑曲线只用于 `dist_front`，
+  不渲染到图上。曲线用
+  Fritsch-Carlson 单调三次插值，经过每个前沿点，中间没有折角；非前沿距离取
+  `front_scale`（非前沿距离中位数）做衰减尺度。
+- **高于甜区用柔光，金环只在悬停时出现**：所有严格大于 `reference_index` 的现役点都有
+  悬停金环，半径 = 基础 4 + 4×`tps_reward`；常驻只画柔光，半径 = 气泡 + 8 + 8×reward，
+  透明度随 reward 增强，`reward < 0.1` 不画柔光，避免高分区叠一圈硬边。悬停/聚焦时
+  才出现虚线金环；柔光与金环都不参与坐标、排序、前沿、图例或任何统计，开关关闭时隐藏。
+- **面积的完整口径**：任务耗时 × 分数倍率 × TPS 保护。图例与悬停必须写清这三项；
+  TPS 模式不会叠加这套缩放（开关只在任务耗时模式出现），所以不存在同图双重编码。
+- 无界面积奖励不采用：`(i/52)^λ` 与 `(i/65)^λ` 只差常数倍 `(65/52)^λ`，
+  去掉上限只是把旧曲线整体放大，甜区会失去"满尺寸边界"的意义。
+- **参考点不再取最高分**：最高分是单点，一个离群模型就能让全图一起缩。现在取
+  「智力、成本、任务耗时三项百分位里最弱一项最高」的点——最没有短板的那一档，
+  通常就是代际线上的甜区。今天它算出来是 `GPT-6.2 Sol (medium)`（52 分、$0.41/任务、
+  3.7 分钟），同时也在 Pareto 前沿上。百分位只看排名，无单位、单调变换不变，
+  加一个单轴离群点最多移动 1/n 个名次；若 q 支配 p，q 的三项百分位都不低于 p，
+  所以参考点天然落在前沿上，不需要额外的过滤或例外名单。
+- 参考点只要求三项读数都存在（判断「均衡」的前提），不按档位、厂商或是否推理过滤；
+  `non-reasoning` 只在 λ 的**同族拟合**里剔除，仍参与参考点。
+- 载荷同时发布 `reference_index`、`reference_name`、`reference_balance`、
+  `reference_percentiles`、`reference_n` 与 `reference_kind`；旧载荷没有这些字段时
+  回退 `global_max_index`，旧快照照常渲染。λ 的拟合不受参考点影响。
 - **明确不推理的档位**（`non-reasoning` / `none`）在拟合前剔除，也不参与锚点选择：
   它们本来就不该被"分数低所以缩"这条同族规律解释。它们仍照常上图，仍吃同一个全局倍率。
 - `minimal` / `min` / `low` 是真实推理档，必须留在拟合里，否则低分档会被系统性低估。
@@ -1248,7 +1304,7 @@ shell 字符串（模型名来自远端页面，拼 shell 就是命令注入的�
   复算路径：`sqlite3 "$MODELRADAR_DATA_DIR/ModelRadar.db"` 比 `source='aa'` 各轮 payload 的
   `tok_s/ttft_s/total_s`；`fetch_model_data.py --quarantine-list` 看在册数；剥离留痕进
   `~/Library/Logs/ModelRadar/faults.jsonl`（本轮共 337 行，含逐档被剥的原值与理由）。
-  教训：**两台机器的「同一版本」要用运行中的代码自证，不能看仓库**。这次源码早已修好并推上 Gitea，
+  教训：**两台机器的「同一版本」要用运行中的代码自证，不能看仓库**。这次源码早已修好并推上远端，
   坏的是本机没 ff 的游离 HEAD；而 `crawl.sh` 直接跑工作树，所以部署版本 = 工作树状态，
   跟 `origin/main` 差几个提交就等于差几个口径。`⋯ → 数据状态…` 里那行「跑的哪一版」要进日常核对。
 
@@ -1366,6 +1422,116 @@ shell 字符串（模型名来自远端页面，拼 shell 就是命令注入的�
   并更新 `norm_runs` 分词形态；`tools` 341 条全绿，`tests` 213 条中 2 条因本机缺
   `cryptography` 导入失败，与本改动无关。
 
+- **2026-11-30 · 换小版本时撤榜影子不再静默消失：沿用按首位大版本判断，影子带上旧版号。**
+  线上现象：AA 在 2026-11-25 08:15 把评测版本从 5.0.1 换成 5.0.2，同时撤下
+  `Claude Fable 5.1`（5 档）、`GPT-6 Astra`（5 档）、`GPT-6.1 Sol`（5 档）、
+  `Gemini 3.8 Flash`（3 档）等 20 个档位；此后 `latest.json` 的 `carried_asof` 归零，
+  图上「旧版→新版」的淡化影子与族卡对比整组消失。`crawler.log` 的记录是
+  11-18…11-24 每天「沿用 20 行」，11-25 起不再出现这一行，也没有任何解释。
+  根因：`carry_forward` 与 `carry_from_payload` 都要求**完整版本相等**，小版本一换，
+  台账里 5.0.1 的旧读数全部被当成不可比而丢掉；顶层 `version_of(models)` 也会因为
+  混入旧版行返回 `None`，所以不能只放宽沿用门槛。
+  修法：① 沿用改按 `same_evaluation_major`（只隔离首位大版本），沿用行保留原始
+  `evaluation_version`；② 新增 `current_version_of` / `current_generation`，
+  顶层代次、换版摘要、diffbase、回溯门槛只认现役行，跨版影子不参与梯队、Pareto
+  前沿、低分收缩 λ 与图例统计（状态栏渲染的前沿也同步排除）；③ 提示卡与表格在
+  版本不同时写「评测版本 5.0.1」，同版本仍写「评测版本未变」。
+  恢复：用本机台账重跑一轮，21 个影子回到图上（20 个可画），三张族卡恢复
+  「旧版 Claude Fable 5.1 / GPT-6 Astra / GPT-6.1 Sol → 新版」的同档对比；
+  Progress 与任务耗时各回填 21 / 20 行。
+  判据：`tests/test_carry_forward.py` 新增小版本沿用、跨大版本不沿用、影子排除出
+  当前代次三条；`tests/test_carry_from_payload.py` 同步两条；`verify_dashboard.mjs`
+  的独立复算按同一口径排除跨版影子，并允许族卡里「沿用 MM-DD」标记折行。
+  `tests` 249 条、`tools` 341 条（本机 1 条 AA 降级夹具会走无头浏览器抓到真榜而
+  失败，与改动无关）、`verify_dashboard.mjs` 全绿。
+
+- **2026-11-30 · 评测版本口径收成一处：same/minor/major/unknown + 四个策略函数。**
+  此前「同版本」有五种写法：完整相等（沿用行的统计门槛、耗时回填、旧版→新版配对）、
+  首位大版本（沿用、差分、累计、回溯）、SQL `substr`（周变化基线）、忽略沿用行
+  （顶层代次）、展示层各自复算（看板/状态栏/判据）。结果是同一件换版事件在不同面上
+  给出不同结论：影子允许跨小版本留在图上，旧版→新版卡却判「无可比较」；Progress
+  一会写 `1`、一会写 `v1`，只剩冻结基线时沿用行静默不回填。
+  现在统一为 `versions.py`：`relation(a,b)` 给 same/minor/major/unknown，
+  `carry_compatible` / `diff_compatible` / `history_compatible` 允许 same+minor，
+  `same` 只给现役统计。两侧都空按老数据同一代处理，只有一侧空才是 unknown。
+  旧版→新版同档对比改为按档位配对并逐对判版本：minor 给出数字并在卡头写
+  「评测 5.0.1 → 5.0.2」，major/unknown 明说不可比。Progress 写入前统一
+  `normalize`（`v1`→`1`），`restore_carried_metrics` 与 `_variant_index` 用同一判断。
+  `payload.versions` 给出 evaluation 的 current/previous/relation/carried 与 progress
+  的 current/contract；`render_scatter_svg`、`dashboard.html`、`ChartWidget.swift`、
+  `index.html`、`verify_dashboard.mjs` 都读这一块，不再各自解释。
+  判据：`tests/test_versions.py` 5 条（关系表、策略、换版摘要、minor/major 对比）、
+  `tools/test_rules.py` 新增 payload 版本块 1 条；`verify_dashboard.mjs` 全绿。
+  实测：三张影子卡从「无可比较的同档读数」变为有数字（Claude Fable 5.1→5.2、
+  GPT-6 Astra→6.2、GPT-6.1 Sol→6.2），并标明跨 5.0.1→5.0.2。
+  `tests` 254 条、`tools` 342 条（本机 1 条 AA 降级夹具走无头浏览器抓到真榜，
+  与改动无关）。
+
+- **2026-11-30 · 低分惩罚参考点改成三维均衡的甜区，不再用最高分。**
+  旧公式 `factor = (index / global_max_index) ** λ` 让一个最高分决定全图：今天 65 只有
+  1 个点，62 有 5 个点；明天冒出一个 70，所有人都会再缩一截，自己却没变。而且
+  `global_max_index` 取所有有分的行，可能来自被 λ 拟合排除的 `non-reasoning` 档。
+  现在参考点 = 三维百分位 maximin：智力↑、每任务成本↓、任务耗时↓ 三项各自换成
+  平均秩百分位，取「最弱一项最高」的点；并列按调和平均、index、成本、耗时、名字定序。
+  候选只要求三项读数都存在，不按档位/厂商/是否推理过滤；若 q 支配 p，q 的三项百分位
+  都不低于 p，所以参考点天然落在 Pareto 前沿上。今天算出来是 `GPT-6.2 Sol (medium)`：
+  index 52、$0.41/任务、3.7 分钟，三项百分位 (0.768, 0.747, 0.835)。
+  载荷新增 `reference_index` / `reference_name` / `reference_balance` /
+  `reference_percentiles` / `reference_n` / `reference_kind`，旧载荷回退
+  `global_max_index`；λ 拟合不变。效果：35 分的面积倍率从 0.284 升到 0.447，
+  50 分从 0.586 升到 0.923，52 分及以上夹到 1；单轴离群点只移动 1/n 个名次，
+  参考点不跟着跑。判据：`tests/test_task_penalty.py` 10 条（含甜区不是最高分、
+  单轴离群不移动参考、三项缺一不参选、旧载荷回退），`verify_dashboard.mjs` 新增
+  「参考点优先于最高分」一条。`tests` 258 条、`tools` 342 条（本机 1 条 AA 降级夹具
+  环境失败）、`verify_dashboard.mjs` 全绿。
+
+- **2026-11-30 · 改名为「甜区缩放」，甜区之上用金环而不是放大面积。**
+  参考点变成甜区后，"全局低分惩罚"这个名字不再准确：低于甜区收缩，甜区及以上是满
+  任务耗时面积。统一改叫「甜区缩放」，状态栏/看板开关、说明、注释一起改；内部
+  `task_size_penalty`、`penalizelow` 等键保留兼容。
+  高于甜区（严格大于 `reference_index`）的现役点加一圈细金环，面积仍按 factor=1。
+  金环只是独立奖励标记：不参与坐标、排序、前沿、图例或任何统计；状态栏和看板都在
+  "任务模式 + 甜区缩放开启"时显示，开关关闭即隐藏。沿用影子不加环。
+  为什么不直接放大面积：`(i/52)^λ / (i/65)^λ = (65/52)^λ` 是常数，去掉上限只是把
+  旧曲线整体乘 1.574，甜区失去"满尺寸边界"的意义；有界奖励又要另定上限，且会被
+  `R_MAX` 截断。金环不动面积，避免把"面积 = 任务耗时"改成"面积 = 任务耗时 × 分数"。
+  判据：`tests/test_task_penalty.py` 新增 above_reference 与 apply_task_radii 两条；
+  `verify_dashboard.mjs` 新增"高于甜区加金环、面积仍为满尺寸"（27/27）。
+  `tests` 260 条、`tools` 342 条（本机 1 条 AA 降级夹具环境失败）、`verify_dashboard.mjs`
+  全绿。状态栏 `chart.html` 的 22 个现役高点各有一条 `data-sweet` 与 `sweet-ring`。
+
+- **2026-11-30 · TPS 进入甜区缩放：高 TPS 少缩，金环按 TPS 百分位放大。**
+  任务耗时和 TPS 相关，但相同耗时下 TPS 仍可能差很多；同样的分数与耗时，TPS 高的体验
+  更好。现在爬虫按**当前代次实测 TPS** 的全局平均秩百分位发布 `tps_pct` 与
+  `tps_weight = 1 + 0.5 × max(0, (pct-0.5)/0.5)`（1–1.5），状态栏与看板都消费同一份。
+  `factor = clamp((index/reference_index)^λ × tps_weight, 0, 1)`：中位以上高 TPS 的
+  低分档少缩，中位以下不额外惩罚；权重是单边的，不会把气泡放大到超过满尺寸。
+  高于甜区的金环不再只限 Pareto 前沿：所有严格高于甜区的现役点都画环，半径 =
+  `基础 4 + 4×tps_pct`，线宽 `1.6 + 0.8×tps_pct`；TPS 越高环越大，非前沿点也能拿奖励。
+  只用实测 TPS（推估/参照带不参与），沿用影子不参与缩放也不加环；TPS 模式不叠加这套
+  缩放，避免同图重复编码。今天 49/123 个点拿到 TPS 保护；示例：35 分 / 231 TPS 从
+  0.447 升到 0.652，35 分 / 67 TPS 仍为 0.447；50 分 / 146 TPS 到 1.000。
+  判据：`tests/test_task_penalty.py` 新增 TPS 权重、载荷字段、半径三条；
+  `verify_dashboard.mjs` 新增"TPS 权重只减少缩小"；`tests` 263 条、`tools` 342 条
+  （本机 1 条 AA 降级夹具环境失败）、`verify_dashboard.mjs` 全绿。
+
+- **2026-11-30 · TPS 权重乘以到前沿的距离：越靠近性价比线，保护越大。**
+  上一版 TPS 保护只看全局百分位，远处的高 TPS 点也能拿满。现在再乘一个
+  `prox = exp(-dist_front / front_scale)`：`dist_front` 改为量到一条**穿过所有前沿点的
+  单调三次曲线**（Fritsch-Carlson，经过每个前沿点、中间无折角），`front_scale` 取非前沿
+  距离的中位数。前沿点 prox=1，越远越小；于是同样 TPS，越靠近性价比线权重越大。
+  显示的金色 Pareto 线仍是精确前沿；平滑曲线只在计算 `dist_front` 时用，不渲染。
+  今天 `front_scale=0.186`，权重 >1 仍是 49 个点；例：35 分 / 231 t/s 距前沿 0.063、
+  reward 0.654、权重 1.327、面积 0.447→0.593；35 分 / 76 t/s 距前沿 0.384、reward 0、
+  权重 1.000、面积仍 0.447；
+  65 分 / 111 t/s 在前沿上、reward 0.320、权重 1.160；54 分 / 175 t/s（低于甜区）拿到
+  最高 reward 0.411，悬停金环加成 +1.64。奖励标记后来改成「常驻柔光 + 悬停虚线金环」，
+  不再给所有点画硬环；柔光只给 reward ≥ 0.1 的点，金环默认隐藏。
+  判据：`test_task_size_penalty_publishes_tps_pct_and_weight` 改为带 `dist_front`，
+  新增 `test_proximity_gates_same_tps_weight`；`test_距离量到折线而不是拐角` 在两点
+  前沿上仍等于线段距离。`tests` 264 条、`tools` 342 条（本机 1 条 AA 降级夹具环境失败）、
+  `verify_dashboard.mjs` 全绿。
+
 ## 故障速查
 
 
@@ -1382,16 +1548,3 @@ shell 字符串（模型名来自远端页面，拼 shell 就是命令注入的�
 | 重复弹通知 | 组件与爬虫共用 `.last_notified`（内容指纹），检查两处是否都在写同一个文件 |
 | `config/watchlist.json` 显示"改了没提交" | 10-20 之前是正常的（爬虫每轮写它）；现在**所有**写盘（含 `--refresh-watchlist`）都只落 `~/Library/Application Support/ModelRadar/config/watchlist.json`，仓库那份只该在**你手工编辑它**时变。若它又脏了：有代码绕开了 `save_config` 这个唯一写口（`test_读写各只有一处` 会红） |
 | 速度/延迟整族同向大跌，而**另一台机同轮正常** | 先怀疑本机跑的不是同一版：`git -C "$MR_REPO" log --oneline -1`、`git status`（游离 HEAD 就是没跟上），`⋯ → 数据状态…` 也写着跑的哪一版。再比两轮口径：`sqlite3 "$MODELRADAR_DATA_DIR/ModelRadar.db"` 取 `source='aa'` 各轮 payload，看 `total_s` 是否整列变 null、`tok_s` 是否等于同轮 `time_per_task_s/60`（等于就是把「每任务分钟」读成了 TPS）。修法见 `2026-11-06` 修正记录：ff 到 `origin/main` + 按轮次与字段派生隔离 + **再跑一轮**才刷新已落库的比较块 |
-
-## 远端与身份（2026-11-25 定）
-
-| 目录 / 远端 | 地址 | 身份 | 权限 |
-| --- | --- | --- | --- |
-| 本机源码 `origin` | `ssh://git@mini-git/chr1sch4n/agents-modelradar.git` | `~/.ssh/chr1sch4n` → mini Gitea `chr1s-mbp` | 读写 |
-| 本机源码 `public` | `git@github.com:Chr1sCh4n-ops/modelradar.git` | 同一把 SSH key → GitHub `Ch4nch1` | **只读**（push URL 已禁用） |
-| 公共仓库写入口 | `https://api.github.com/repos/Chr1sCh4n-ops/modelradar` | macOS keychain `x-access-token`（`Chr1sCh4n-ops` GitHub App） | 读写 |
-| 公共导出目录 | `/tmp/modelradar-public` | 同上 token | 读；写走 API |
-
-- `github.com:443` 的 git 传输在本机经常超时；`api.github.com` 正常。公共变更用 Git Data API（blob → tree → commit → ref）推送，不用 `git push public`。
-- `git push public` 已禁用；`Ch4nch1` 对 `Chr1sCh4n-ops/modelradar` 没有写权限。
-- `.github/workflows/pages.yml` 负责公共站点的构建/发布；它不依赖本机身份，使用仓库自己的 GitHub App 权限。

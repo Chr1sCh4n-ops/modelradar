@@ -34,8 +34,8 @@ enum SizeTaskPref {
     }
 }
 
-/// 任务耗时模式下的「全局低分惩罚」开关。与 SizeTaskPref 分开存：
-/// 两者独立召回 —— 用户关掉任务模式再打开，低分惩罚仍是他上次的选择。
+/// 任务耗时模式下的「甜区缩放」开关。与 SizeTaskPref 分开存：
+/// 两者独立召回 —— 用户关掉任务模式再打开，甜区缩放仍是他上次的选择。
 /// 缺省 false："分数低就缩小"是额外的解释性选择，不替用户默认打开。
 enum SizePenaltyPref {
     static let key = "sizePenaltyOn"
@@ -1919,11 +1919,16 @@ final class ChartView: NSViewController {
         return "v\(s)"
     }
 
-    /// 只认 latest.json 顶层的 evaluation_version（与 Python 写出口径一致）；
-    /// 嵌套字段、旧缓存或无此字段都回退为无后缀标题。
+    /// 读 latest.json 的 `versions.evaluation.current`；旧载荷回退到顶层
+    /// `evaluation_version`（与 Python 写出口径一致），无此字段则无后缀标题。
     static func evaluationVersion(fromJSON data: Data) -> String? {
         guard let obj = try? JSONSerialization.jsonObject(with: data),
               let dict = obj as? [String: Any] else { return nil }
+        if let block = dict["versions"] as? [String: Any],
+           let evaluation = block["evaluation"] as? [String: Any],
+           let current = evaluation["current"] as? String, !current.isEmpty {
+            return current
+        }
         return dict["evaluation_version"] as? String
     }
 
@@ -1943,7 +1948,7 @@ final class ChartView: NSViewController {
     /// 就看到正确的模式，不会先画速度再跳任务。先清掉上一版脚本，避免重载叠出旧值。
     ///
     /// 两个偏好都必须在**同一帧**注入：只给任务模式不给收缩开关，页面会按
-    /// "低分惩罚关着"画首帧，随后用户看到的是没收缩的图 —— 而他上次明确打开了。
+    /// "甜区缩放关着"画首帧，随后用户看到的是没收缩的图 —— 而他上次明确打开了。
     private func injectSizeTask() {
         let on = SizeTaskPref.isOn()
         let pen = SizePenaltyPref.isOn()
@@ -2188,11 +2193,11 @@ extension ChartView: WKScriptMessageHandler {
         }
         if message.name == Self.sizePenaltyMessageName {
             guard let on = (message.body as? NSNumber)?.boolValue else {
-                AppDelegate.log("低分惩罚消息体不是 0/1：\(message.body)（忽略）")
+                AppDelegate.log("甜区缩放消息体不是 0/1：\(message.body)（忽略）")
                 return
             }
             SizePenaltyPref.set(on)
-            AppDelegate.log("低分惩罚开关 → \(on ? "on" : "off")（已写入 UserDefaults）")
+            AppDelegate.log("甜区缩放开关 → \(on ? "on" : "off")（已写入 UserDefaults）")
             return
         }
         if message.name == Self.effortMessageName {

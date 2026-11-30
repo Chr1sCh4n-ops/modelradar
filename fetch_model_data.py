@@ -64,6 +64,7 @@ import html_tables
 import mr_paths
 import task_size
 import vendor_colors
+import versions
 
 HERE = Path(__file__).resolve().parent
 DATA = mr_paths.DATA
@@ -336,11 +337,34 @@ def version_of(rows) -> str | None:
 
 
 def same_evaluation_major(a, b) -> bool:
-    # 来源：2026-11-04 用户要求小版本连续比较，仅首位大版本隔离。
-    # 两侧都未知（老快照没有该字段）按同一代处理：判不出差异就不该当成换代次而整段丢掉。
-    if a == b:
-        return True
-    return bool(a and b and str(a).split(".")[0] == str(b).split(".")[0])
+    """兼容名：与 `versions.carry_compatible` 同义，只保留给旧调用与测试。"""
+    return versions.carry_compatible(a, b)
+
+
+def current_version_of(rows) -> str | None:
+    """本轮榜单的代次：沿用行各自带着旧小版本，不参与顶层代次判定。
+
+    混在一起取 version_of 会得到 None，顶层 `evaluation_version`、换版摘要、
+    台账代次与回溯门槛就全部失效。现役行才是"今天这张榜"的代次。
+    """
+    return version_of([r for r in rows if not r.get("carried_asof")])
+
+
+def is_foreign_carry(row: dict, current_version: str | None) -> bool:
+    """沿用行是否来自旧小版本：只画影子，不参与当前代次的统计与比较。
+
+    同版本的沿用行仍按旧口径参与梯队、前沿与收缩拟合；跨过小版本后读数不可比，
+    带进来只为"别让读者以为这个档位凭空消失"，不能改写现役行的榜单结论。
+    这里按**完整版本**比较：沿用门槛放宽到小版本，统计门槛仍要求完全同版。
+    """
+    return (bool(row.get("carried_asof"))
+            and not versions.same(row.get("evaluation_version"), current_version))
+
+
+def current_generation(models: list[dict]) -> list[dict]:
+    """参与当前代次统计的行：跨版沿用行只画影子，不算梯队、前沿、λ 或图例。"""
+    version = current_version_of(models)
+    return [m for m in models if not is_foreign_carry(m, version)]
 
 
 def _rsc_text(page: str) -> str:
@@ -393,7 +417,7 @@ def parse_progress(page: str) -> tuple[list[dict], str]:
                        and -1e6 < r["score"] < 1e6 for r in rows):
                 continue
             for r in rows:
-                r["evaluation_version"] = version.group(1)
+                r["evaluation_version"] = versions.normalize(version.group(1))
             candidates.append(rows)
     if len(candidates) > 1:
         # 同一页偶尔把同一个数据包挂两次（2026-11-18 在 mini 上报过「未唯一识别」）。
@@ -443,7 +467,9 @@ def _variant_index(rows: list[dict], version: str | None = None):
     by_slug: dict[str, list[dict]] = {}
     releases: set[str] = set()
     for r in rows:
-        if version is not None and r.get("evaluation_version") not in (None, version):
+        # 版本比较统一走 versions.same：v1 与 1 是同一代，未知版本仍按旧口径放行。
+        if (version is not None and r.get("evaluation_version") is not None
+                and not versions.same(r.get("evaluation_version"), version)):
             continue
         slug = r.get("slug")
         if slug:
@@ -485,6 +511,8 @@ def attach_progress(models: list[dict], rows: list[dict], version: str | None,
     357.95）。所以有 slug 时按 (release, 档位) 定位，旧格式回落为每档 slug 唯一匹配；
     没有 slug 时才按型号名唯一匹配，且不做模糊型号到全族的广播。
     """
+    version = versions.normalize(version)
+
     def identity(name):
         # 官网两种页面只在大小写、空白与连字符形式上有差异。
         return re.sub(r'[^a-z0-9]', '', str(name).lower())
@@ -551,7 +579,7 @@ def load_progress_artifacts() -> tuple[list[dict], dict | None]:
             "release_slug": item.get("release"),
             "suffix": item.get("tier"),
             "score": item.get("score"),
-            "evaluation_version": baseline.get("version"),
+            "evaluation_version": versions.normalize(baseline.get("version")),
             "anchor": bool(item.get("anchor")),
             "baseline": True,
             "estimated": False,
@@ -584,11 +612,11 @@ def calibrate_progress(models: list[dict], model: dict | None) -> int:
                  + coefficients[2] * index * index)
         score = max(0.0, min(400.0, score))
         m["progress_index"] = round(score, 2)
-        m["progress_version"] = model.get("version") or "v1"
+        m["progress_version"] = versions.normalize(model.get("version") or "v1")
         m["progress_estimated"] = True
         m["progress_source"] = "calibrated"
         m["progress_anchor"] = False
-        m["progress_model"] = f"progress-{model.get('version', 'v1')}"
+        m["progress_model"] = f"progress-{m['progress_version']}"
         filled += 1
     return filled
 
@@ -715,7 +743,8 @@ def attach_task_times(models: list[dict], rows: list[dict], version: str | None)
     index = _variant_index(rows, version)
     by_name: dict[str, list[dict]] = {}
     for r in rows:
-        if version is not None and r.get("evaluation_version") not in (None, version):
+        if (version is not None and r.get("evaluation_version") is not None
+                and not versions.same(r.get("evaluation_version"), version)):
             continue
         key = norm_name(r.get("name"))
         if key:
@@ -836,6 +865,7 @@ def restore_carried_metrics(models: list[dict], con: sqlite3.Connection,
         `derive_missing_task_times`（输出量已回填时才能派生）。
     只改这一份本轮用于绘制与比较的 models；台账（series）本来就跳过沿用行。
     """
+    progress_version = versions.normalize(progress_version)
     carried = [m for m in models if m.get("carried_asof")]
     if not carried:
         return 0, 0
@@ -845,7 +875,7 @@ def restore_carried_metrics(models: list[dict], con: sqlite3.Connection,
         asof = str(m["carried_asof"])
         if m.get("progress_index") is None and progress_version:
             snap = _round_rows(con, SRC_PROGRESS, asof, cache)
-            if snap and snap[1] == progress_version:
+            if snap and versions.same(snap[1], progress_version):
                 row = _match_variant(
                     m.get("aa_slug"),
                     _tier_key(split_series(m.get("name") or "")[1]),
@@ -857,7 +887,7 @@ def restore_carried_metrics(models: list[dict], con: sqlite3.Connection,
                     m["progress_version"] = progress_version
                     progress_n += 1
         snap = _round_rows(con, SRC_AA_TIMES, asof, cache)
-        if snap and snap[1] == m.get("evaluation_version"):
+        if snap and versions.same(snap[1], m.get("evaluation_version")):
             row = _match_variant(
                 m.get("aa_slug"),
                 _tier_key(split_series(m.get("name") or "")[1]),
@@ -876,13 +906,14 @@ def restore_carried_metrics(models: list[dict], con: sqlite3.Connection,
 def version_change_summary(previous: dict, models: list[dict]) -> dict:
     """换版只报配对分差分布，不将它解释为能力退化。"""
     import statistics
-    old, new = version_of(previous.values()), version_of(models)
-    if not previous or not models or old == new or same_evaluation_major(old, new):
+    old, new = current_version_of(previous.values()), current_version_of(models)
+    rel = versions.relation(old, new)
+    if not previous or not models or rel in (versions.SAME, versions.MINOR):
         return {}
     deltas = sorted(m["index"] - previous[m["name"]]["index"] for m in models
                     if old and new and m["name"] in previous and m.get("index") is not None
                     and previous[m["name"]].get("index") is not None)
-    out = {"from": old, "to": new, "n": len(deltas)}
+    out = {"from": old, "to": new, "relation": rel, "n": len(deltas)}
     if deltas:
         quartiles = statistics.quantiles(deltas, n=4, method="inclusive") if len(deltas) > 1 else deltas * 3
         out.update(mean_delta=round(statistics.mean(deltas), 2),
@@ -2833,6 +2864,63 @@ def _seg_dist(p: tuple[float, float], a: tuple[float, float],
     return math.hypot(p[0] - (ax + t * dx), p[1] - (ay + t * dy))
 
 
+def smooth_value_curve(front: list[dict], samples: int = 200) -> list[tuple[float, float]]:
+    """穿过 Pareto 前沿所有点的单调三次曲线，用于平滑的「到性价比线距离」。
+
+    前沿按 log10(成本) 排序后分数单调上升；用 Fritsch-Carlson 单调三次 Hermite
+    插值，曲线经过每个前沿点，中间没有折线拐角。少于 3 个点时退化为折线/点，
+    保持小样本下的距离与旧口径一致。
+    """
+    pts = sorted(((math.log10(m["apt_usd"]), float(m["index"])) for m in front),
+                 key=lambda z: z[0])
+    uniq: list[tuple[float, float]] = []
+    for x, y in pts:
+        if uniq and abs(x - uniq[-1][0]) < 1e-12:
+            uniq[-1] = (x, max(uniq[-1][1], y))
+        else:
+            uniq.append((x, y))
+    pts = uniq
+    if len(pts) < 3:
+        return [(10 ** x, y) for x, y in pts]
+    h = [pts[i + 1][0] - pts[i][0] for i in range(len(pts) - 1)]
+    d = [(pts[i + 1][1] - pts[i][1]) / h[i] for i in range(len(h))]
+    m = [0.0] * len(pts)
+    m[0] = ((2 * h[0] + h[1]) * d[0] - h[0] * d[1]) / (h[0] + h[1])
+    if m[0] * d[0] <= 0:
+        m[0] = 0.0
+    elif abs(m[0]) > 3 * abs(d[0]):
+        m[0] = 3 * d[0]
+    m[-1] = ((2 * h[-1] + h[-2]) * d[-1] - h[-1] * d[-2]) / (h[-1] + h[-2])
+    if m[-1] * d[-1] <= 0:
+        m[-1] = 0.0
+    elif abs(m[-1]) > 3 * abs(d[-1]):
+        m[-1] = 3 * d[-1]
+    for i in range(1, len(pts) - 1):
+        if d[i - 1] * d[i] <= 0:
+            m[i] = 0.0
+        else:
+            w1 = 2 * h[i] + h[i - 1]
+            w2 = h[i] + 2 * h[i - 1]
+            m[i] = (w1 + w2) / (w1 / d[i - 1] + w2 / d[i])
+    x0, xn = pts[0][0], pts[-1][0]
+    out: list[tuple[float, float]] = []
+    seg = 0
+    for k in range(samples + 1):
+        x = x0 + (xn - x0) * k / samples
+        while seg + 1 < len(pts) - 1 and x > pts[seg + 1][0]:
+            seg += 1
+        hh = h[seg]
+        t = 0.0 if hh == 0 else (x - pts[seg][0]) / hh
+        t2, t3 = t * t, t * t * t
+        y = ((2 * t3 - 3 * t2 + 1) * pts[seg][1]
+             + (t3 - 2 * t2 + t) * hh * m[seg]
+             + (-2 * t3 + 3 * t2) * pts[seg + 1][1]
+             + (t3 - t2) * hh * m[seg + 1])
+        lo, hi = sorted((pts[seg][1], pts[seg + 1][1]))
+        out.append((10 ** x, min(max(y, lo), hi)))
+    return out
+
+
 def annotate_efficiency(models: list[dict], bands: list[dict] | None = None) -> list[dict]:
     """给每个模型写 `on_frontier` / `dist_front` / `cap_band`，返回前沿点列表。
 
@@ -2849,10 +2937,12 @@ def annotate_efficiency(models: list[dict], bands: list[dict] | None = None) -> 
     只有距离需要成本：不可画的点 `dist_front` 为 None、`on_frontier` 为 False，
     它们在图例里不进距离排序、垫在最后。
     """
-    ms = plotted_models(models)
-    front = pareto_frontier(models)
+    generation = current_generation(models)
+    ms = plotted_models(generation)
+    front = pareto_frontier(generation)
     front_ids = {id(m) for m in front}
-    bands = tier_ladder(models) if bands is None else bands
+    curve = smooth_value_curve(front)
+    bands = tier_ladder(generation) if bands is None else bands
     if not ms:
         for m in models:
             m["on_frontier"] = False
@@ -2869,7 +2959,7 @@ def annotate_efficiency(models: list[dict], bands: list[dict] | None = None) -> 
     # 算成同一个，必须认对象不认内容。
     coord = {id(m): (((math.log10(m["apt_usd"]) - xs) / span_x),
                      ((m["index"] - ys) / span_y)) for m in ms}
-    fpts = [coord[id(m)] for m in front]
+    cpts = [((math.log10(c) - xs) / span_x, (y - ys) / span_y) for c, y in curve]
     plotted_ids = set(coord)
 
     for m in models:
@@ -2880,16 +2970,18 @@ def annotate_efficiency(models: list[dict], bands: list[dict] | None = None) -> 
             continue
         p = coord[id(m)]
         m["on_frontier"] = id(m) in front_ids
-        if len(fpts) == 1:
-            m["dist_front"] = round(math.hypot(p[0] - fpts[0][0], p[1] - fpts[0][1]), 4)
+        if m["on_frontier"]:
+            m["dist_front"] = 0.0
+        elif len(cpts) == 1:
+            m["dist_front"] = round(math.hypot(p[0] - cpts[0][0], p[1] - cpts[0][1]), 4)
         else:
             m["dist_front"] = round(min(
-                _seg_dist(p, fpts[i], fpts[i + 1]) for i in range(len(fpts) - 1)), 4)
+                _seg_dist(p, cpts[i], cpts[i + 1]) for i in range(len(cpts) - 1)), 4)
     return front
 
 
 def task_size_penalty(models: list[dict]) -> dict:
-    """全局低分收缩 λ：爬虫侧算一次，看板与状态栏都只消费这一份。
+    """甜区缩放 λ 与 TPS 保护：爬虫侧算一次，看板与状态栏都只消费这一份。
 
     只拿**画得出来的点**（有分有成本）进拟合：算进看不见的行，归一化域与 λ
     就会跟着看不见的数据漂，同一批可见数据两次抓取能给出两个收缩强度。
@@ -2897,18 +2989,54 @@ def task_size_penalty(models: list[dict]) -> dict:
 
     明确不做推理的档位（non-reasoning / none）在拟合**之前**剔除：它们本来就不该
     被"分数低就缩小"这条同族规律解释。它们仍照常上图、照常吃同一个全局倍率。
+    TPS 保护单独按全局实测速度的百分位算：相同分数与耗时下，TPS 更高的模型少缩；
+    只写进载荷供两面消费，不改变 λ 的同族拟合。
     """
+    import statistics
     rows = [{
         "family": m.get("series_key") or m.get("name") or "",
         "name": m.get("name") or "",
         "tier": m.get("tier") or "",
         "index": m.get("index"),
+        "apt_usd": m.get("apt_usd"),
         "tok_s": m.get("tok_s"),
         # 面积编码的域与渲染面一致：官方优先，缺失才用派生估计点。
         "task_s": m.get("time_per_task_s"),
         "task_est_s": m.get("time_per_task_est_s"),
-    } for m in plotted_models(models)]
-    return task_size.fit_task_size_penalty(rows)
+    } for m in plotted_models(current_generation(models))]
+    block = task_size.fit_task_size_penalty(rows)
+    # TPS 保护：全局只用**实测** TPS 的百分位，推估/参照带不参与；写回每个模型，
+    # 状态栏与看板消费同一个值，避免两边各算一套。
+    plotted = plotted_models(current_generation(models))
+    measured = [m for m in plotted if (task_size.metric_number(m.get("tok_s")) or 0) > 0]
+    distances = [m["dist_front"] for m in plotted
+                 if isinstance(m.get("dist_front"), (int, float))]
+    positive = [d for d in distances if d > 0]
+    front_scale = statistics.median(positive) if positive else 0.0
+    cap = 0.5
+    pcts = task_size.percentiles([m["tok_s"] for m in measured], True) if measured else []
+    for m in models:
+        m["tps_pct"] = None
+        m["tps_reward"] = 0.0
+        m["tps_weight"] = 1.0
+    for m, pct in zip(measured, pcts):
+        dist = m.get("dist_front")
+        if front_scale > 0 and isinstance(dist, (int, float)):
+            prox = math.exp(-dist / front_scale)
+        elif isinstance(dist, (int, float)) and dist == 0:
+            prox = 1.0
+        else:
+            prox = 0.0
+        component = max(0.0, (pct - 0.5) / 0.5)
+        reward = component * prox
+        m["tps_pct"] = round(pct, 4)
+        m["tps_reward"] = round(reward, 4)
+        m["tps_weight"] = round(1.0 + cap * reward, 4)
+    block["tps_weight_cap"] = cap
+    block["tps_pct_basis"] = "current measured × frontier proximity"
+    block["front_scale"] = round(front_scale, 4)
+    block["tps_median"] = round(statistics.median([m["tok_s"] for m in measured]), 2) if measured else None
+    return block
 
 
 def build_legend(models: list[dict], bands: list[dict] | None = None,
@@ -2930,12 +3058,14 @@ def build_legend(models: list[dict], bands: list[dict] | None = None,
     用量时 `dist_weighted=None`，在同梯队垫底。`usage_available=False`（用量源整体失败
     或调用方没启用）时退回旧的指数加权，保证图例仍有档内名次。None 表示按数据自动判断。
     """
-    bands = tier_ladder(models) if bands is None else bands
+    generation = current_generation(models)
+    bands = tier_ladder(generation) if bands is None else bands
     if usage_available is None:
-        usage_available = any(m.get("usage_balanced") is not None for m in models)
-    basis = {id(m) for m in plotted_models(models)}
+        usage_available = any(m.get("usage_balanced") is not None
+                              for m in generation)
+    basis = {id(m) for m in plotted_models(generation)}
     agg: dict[str, dict] = {}
-    for m in models:
+    for m in generation:
         name = (m.get("creator") or "其他").strip() or "其他"
         a = agg.setdefault(name, {"band": None, "best": None, "best_all": None,
                                   "n": 0, "np": 0,
@@ -3101,7 +3231,7 @@ def save_diff_base(con: sqlite3.Connection, models: list[dict]) -> None:
              **{a: m.get(a) for a in DIFF_ATTR}} for m in models]
     con.execute("INSERT OR REPLACE INTO snapshots(ts,source,n_rows,ok,err,payload,evaluation_version) VALUES(?,?,?,?,?,?,?)",
                 (now_str(), SRC_DIFF, len(rows), 1, None, json.dumps(rows, ensure_ascii=False),
-                 version_of(models)))
+                 current_version_of(models)))
 
 
 def baseline_map(rows: list[dict], cfg: dict, ts: str = "",
@@ -3179,9 +3309,11 @@ def last_notable_round(con: sqlite3.Connection, moves: list[dict], cfg: dict,
             prev = json.loads(rows[i + 1][1])
         except (json.JSONDecodeError, TypeError):
             continue                          # 坏行跳过，别把整条回溯带崩
-        if (not same_evaluation_major(version_of(cur), version_of(prev))
+        if (not versions.diff_compatible(current_version_of(cur),
+                                         current_version_of(prev))
                 or (cfg.get("evaluation_version")
-                    and not same_evaluation_major(version_of(cur), cfg["evaluation_version"]))):
+                    and not versions.diff_compatible(
+                        current_version_of(cur), cfg["evaluation_version"]))):
             continue
         # 整族视角要的是这一对的**全部**档，不是过门槛的那几条
         cur = [{**value, "name": name} for name, value in
@@ -3232,7 +3364,8 @@ def cumulative_moves(con: sqlite3.Connection, models: list[dict], cfg: dict,
             prev = baseline_map(json.loads(rows[k][1]), cfg, ts=str(rows[k][0]))
         except (json.JSONDecodeError, TypeError):
             continue
-        if not same_evaluation_major(version_of(models), version_of(prev.values())):
+        if not versions.diff_compatible(current_version_of(models),
+                                        current_version_of(prev.values())):
             continue
         chg = diff_models(models, prev)                     # 同上：整族视角要全部档，不只过门槛的
         mv = notable_moves(chg, metric)
@@ -3328,7 +3461,8 @@ def inverse_relation(p: dict, r: dict, field: str, other: str) -> str:
     a, b = p.get(field), r.get(field)
     a2, b2 = p.get(other), r.get(other)
     valid = lambda v: isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v) and v > 0
-    if not same_evaluation_major(p.get("evaluation_version"), r.get("evaluation_version")):
+    if not versions.diff_compatible(p.get("evaluation_version"),
+                                     r.get("evaluation_version")):
         return f"{DIFF_LABEL[other]}评测版本变了，无法比较"
     if not all(valid(v) for v in (a, b, a2, b2)):
         return f"{DIFF_LABEL[other]}数据不足"
@@ -3382,7 +3516,8 @@ def diff_models(cur: list[dict], prev_map: dict[str, dict]) -> list[dict]:
             if f == "time_per_task_s" and f not in p:
                 continue  # 旧基线没有该观测，不把首次建基线当成变化。
             if (f in ("index", "apt_usd", "time_per_task_s")
-                    and not same_evaluation_major(p.get("evaluation_version"), r.get("evaluation_version"))):
+                    and not versions.diff_compatible(p.get("evaluation_version"),
+                                                     r.get("evaluation_version"))):
                 continue
             label = DIFF_LABEL[f]
             a, b = p.get(f), r.get(f)
@@ -3405,8 +3540,8 @@ def diff_models(cur: list[dict], prev_map: dict[str, dict]) -> list[dict]:
                 tg = price_attribution(p, r)
                 if tg:
                     d["tags"] = tg
-            if (p.get("evaluation_version") != r.get("evaluation_version")
-                    and same_evaluation_major(p.get("evaluation_version"), r.get("evaluation_version"))):
+            if versions.relation(p.get("evaluation_version"),
+                                 r.get("evaluation_version")) == versions.MINOR:
                 d.setdefault("tags", []).append(
                     f"评测版本 {p['evaluation_version']} → {r['evaluation_version']}")
             if f in ("tok_s", "time_per_task_s"):
@@ -3526,7 +3661,7 @@ def is_fallback_dup(name: str) -> bool:
 
 def carry_forward(models: list, con, or_models: dict, dl_rows: list, cfg: dict,
                   now: str | None = None) -> int:
-    """把被榜单撤下、但评测版本没变的模型，按最后一次实测值沿用回来。原地改。
+    """把被榜单撤下、但仍在同一大版本评测里的模型，按最后一次实测值沿用回来。原地改。
 
     为什么需要：主源换版时会直接把旧模型从榜上撤掉，而"撤掉"不等于"没价值"。
     实测的那次：GPT-6.1 Sol 顶替 GPT-6 Sol，指数与每任务成本都更好，速度却从 74 tok/s
@@ -3536,6 +3671,11 @@ def carry_forward(models: list, con, or_models: dict, dl_rows: list, cfg: dict,
     旧判据（`dominates`）会让被新一代全面压过的行静默消失，读者看不出"这个档位已经
     退出榜单"，只看到它凭空不见了。现在只要 AA 还在同一评测版本、且在最长窗口内见过，
     就带旧读数回来，由渲染侧显式标注它是沿用值与缓存到哪一天。
+
+    2026-11-30 补：AA 从 5.0.1 换到 5.0.2 时，20 个撤榜影子连同它们的旧版→新版对比
+    一起静默消失 —— 判据要求**完整版本一致**，小版本一换就全丢。沿用改按首位大版本
+    判断（与 2026-11-04 的"小版本连续比较"同一条），沿用行保留自己的
+    `evaluation_version`，渲染侧标出它来自哪一版；跨大版本仍不沿用。
     `with fallback` 档不回来：它是主档的重复视图（同一 release 同一档位叠加兜底），
     带回来只会让图上多出一倍重合点，读不出新信息。
 
@@ -3548,7 +3688,7 @@ def carry_forward(models: list, con, or_models: dict, dl_rows: list, cfg: dict,
     """
     if not models:
         return 0
-    current_version = version_of(models)
+    current_version = current_version_of(models)
     if not current_version:
         return 0
     current = {m.get("name") for m in models}
@@ -3567,8 +3707,10 @@ def carry_forward(models: list, con, or_models: dict, dl_rows: list, cfg: dict,
         except (json.JSONDecodeError, TypeError):
             continue
         for r in past:
-            # 旧库未知版本同样不冒充当前代次。只在版本证据一致时沿用。
-            if r.get("evaluation_version") != current_version:
+            # 旧库未知版本不冒充当前代次；小版本（5.0.1→5.0.2）可以带影子，
+            # 但沿用行保留自己的 evaluation_version，渲染侧据此标出跨了哪一版。
+            if not versions.carry_compatible(r.get("evaluation_version"),
+                                             current_version):
                 continue
             n = r.get("name")
             if n and n not in current:
@@ -3597,14 +3739,15 @@ def carry_from_payload(models: list[dict], previous: dict | None,
     上一版 `latest.json` 本身就是可复算的状态：它带每一行的实测值，沿用行还带
     `carried_asof`。这里把上一版有、本轮没有的行原样接回来，链条就靠发布产物自己续上。
 
-    只在上一版是本轮可比的公开数据时接：评测版本必须一致（跨版不可比），
-    沿用日期超过 CARRY_MAX_DAYS 就丢（与 carry_forward 同一条窗口），
-    with fallback 重复档不回（同一 release 重复视图，接回来只是重合点）。
+    只在上一版是本轮可比的公开数据时接：评测首位大版本必须一致（小版本换版仍接
+    影子，沿用行保留自己的 `evaluation_version`），沿用日期超过 CARRY_MAX_DAYS 就丢
+    （与 carry_forward 同一条窗口），with fallback 重复档不回（同一 release 重复视图，
+    接回来只是重合点）。
     """
     if not models or not isinstance(previous, dict) or previous.get("data_state") != "ok":
         return 0
     rows = previous.get("models") or []
-    version = version_of(models)
+    version = current_version_of(models)
     if not isinstance(rows, list) or not version:
         return 0
     try:
@@ -3620,7 +3763,7 @@ def carry_from_payload(models: list[dict], previous: dict | None,
         name = r.get("name")
         if not isinstance(name, str) or not name or name in names or is_fallback_dup(name):
             continue
-        if r.get("evaluation_version") != version:
+        if not versions.carry_compatible(r.get("evaluation_version"), version):
             continue
         asof = str(r.get("carried_asof") or generated)
         try:
@@ -3948,7 +4091,8 @@ def write_outputs(payload: dict, palette: dict | None = None) -> None:
                 old = previous.get(name, {})
                 value = old.get("tok_s")
                 if (name in affected and isinstance(value, (int, float)) and value > 0
-                        and same_evaluation_major(old.get("evaluation_version"), model.get("evaluation_version"))):
+                        and versions.diff_compatible(old.get("evaluation_version"),
+                                                     model.get("evaluation_version"))):
                     model["tok_s"] = value
                     model["tok_s_asof"] = observed
                     affected.remove(name)
@@ -3966,7 +4110,7 @@ def write_outputs(payload: dict, palette: dict | None = None) -> None:
                         m.pop(key, None)
             estimate_missing_tok_s(models)
             derive_missing_task_times(models)
-            bands = tier_ladder(models)
+            bands = tier_ladder(current_generation(models))
             annotate_efficiency(models, bands)
             payload["tier_bands"] = bands
             payload["legend"] = build_legend(models, bands, usage_available=bool(payload.get("usage", {}).get("ok")))
@@ -4422,7 +4566,7 @@ def run(sources: list[str], with_logos: bool, carry_from: dict | None = None) ->
     # Progress v1 全量包已 404；先加载冻结基线，官网能取到当页 28 行时再用官方行覆盖。
     progress_baseline, progress_model = load_progress_artifacts()
     progress_rows: list[dict] = progress_baseline
-    progress_version = "v1" if progress_baseline else None
+    progress_version = versions.normalize("v1") if progress_baseline else None
     progress_official = False
     progress_snapshot = False
     task_rows: list[dict] = []
@@ -4538,7 +4682,8 @@ def run(sources: list[str], with_logos: bool, carry_from: dict | None = None) ->
                 row = con.execute(
                     "SELECT evaluation_version FROM snapshots WHERE source=? AND ts=? AND ok=1",
                     (SRC_PROGRESS, observed)).fetchone()
-                progress_version = row[0] if row and row[0] else progress_version
+                progress_version = (versions.normalize(row[0])
+                                    if row and row[0] else progress_version)
                 status[SRC_PROGRESS] = {"ok": True, "n": len(progress_rows), "ts": now_str(),
                                         "url": SOURCES[SRC_PROGRESS], "evaluation_version": progress_version,
                                         "official": False, "from_snapshot": True, "stale": True,
@@ -4721,7 +4866,7 @@ def run(sources: list[str], with_logos: bool, carry_from: dict | None = None) ->
             # Progress有独立评测版本，不能从AA评测版本推断。
             row = con.execute("SELECT evaluation_version FROM snapshots WHERE source=? AND ts=? AND ok=1",
                               (source, observed)).fetchone()
-            progress_version = row[0] if row else None
+            progress_version = versions.normalize(row[0]) if row else None
         else:
             task_rows = rows
         status[source].update(stale=True, **{"from": observed})
@@ -4764,9 +4909,11 @@ def run(sources: list[str], with_logos: bool, carry_from: dict | None = None) ->
     models: list[dict] = []
     if aa_rows:
         models = merge(aa_rows, or_models, dl_rows, cfg)
-    cfg["evaluation_version"] = version_of(models)
-    version_changed = bool(models and prev_rows
-                           and not same_evaluation_major(version_of(prev_rows.values()), version_of(models)))
+    cfg["evaluation_version"] = current_version_of(models)
+    version_relation = versions.relation(current_version_of(prev_rows.values()),
+                                         current_version_of(models))
+    version_changed = bool(models and prev_rows and version_relation in
+                           (versions.MAJOR, versions.UNKNOWN))
     if version_changed:
         first_base = True
         log("AA 评测版本切换或旧版本未知：重建比较基线，不发送跨版逐模型涨跌")
@@ -4779,14 +4926,23 @@ def run(sources: list[str], with_logos: bool, carry_from: dict | None = None) ->
     n_prev = (carry_from_payload(models, carry_from, now_str())
               if not status.get(SRC_AA, {}).get("stale") else 0)
     if n_prev:
-        log(f"沿用公开站上一版 {n_prev} 行：上一版有、本轮榜上已撤，评测版本一致才带回来")
+        log(f"沿用公开站上一版 {n_prev} 行：上一版有、本轮榜上已撤，同大版本才带回来")
     if n_carry:
-        log(f"沿用 {n_carry} 行：被榜单撤下但评测版本没变，按最后一次实测值带回来，"
-             f"显式标「沿用 日期」，最长 {CARRY_MAX_DAYS} 天（with fallback 重复档不带回）")
+        old_minor = [m for m in models if is_foreign_carry(
+            m, current_version_of(models))]
+        note = (f"；其中 {len(old_minor)} 行来自旧小版本（"
+                + "、".join(sorted({str(m.get("evaluation_version")) for m in old_minor}))
+                + "），只画影子、不参与本轮统计"
+                if old_minor else "")
+        log(f"沿用 {n_carry} 行：被榜单撤下但仍在同一大版本评测里，按最后一次实测值带回来，"
+             f"显式标「沿用 日期」，最长 {CARRY_MAX_DAYS} 天"
+             f"（with fallback 重复档不带回）{note}")
 
     official_matched = (attach_progress(models, progress_rows, progress_version)
                         if (progress_official or progress_snapshot) and progress_rows else 0)
-    baseline_matched = (attach_progress(models, progress_baseline, "v1", only_missing=True)
+    baseline_matched = (attach_progress(models, progress_baseline,
+                                        versions.normalize("v1"),
+                                        only_missing=True)
                         if progress_baseline else 0)
     calibrated = calibrate_progress(models, progress_model)
     mark_progress_anchors(models, progress_baseline)
@@ -4882,7 +5038,7 @@ def run(sources: list[str], with_logos: bool, carry_from: dict | None = None) ->
 
     # 梯队 / 离前沿距离 / 前沿成员：一次算完，两张渲染面只消费（必须在推估之后，
     # 否则 est/band 标记还没落下来，会有插值点混进前沿）。
-    bands = tier_ladder(models)
+    bands = tier_ladder(current_generation(models))
     front = annotate_efficiency(models, bands)
     penalty = task_size_penalty(models)
     log(f"Pareto 前沿 {len(front)} 点（爬虫侧算一次，状态栏与看板共用同一结论）；"
@@ -5018,11 +5174,33 @@ def run(sources: list[str], with_logos: bool, carry_from: dict | None = None) ->
                 f"（MAE {metrics.get('mae', '?')}），"
                 f"{progress_status.get('anchors', 0)} 个 /trends 锚点"
             )
+    eval_current = current_version_of(models)
+    eval_previous = (current_version_of(prev_rows.values())
+                     if prev_rows else None)
+    carried_versions = sorted({
+        v for m in models if m.get("carried_asof")
+        for v in [versions.normalize(m.get("evaluation_version"))] if v})
     payload = {
         "generated_at": aa_status.get("from") if aa_status.get("stale") else now_str(),
         "sources": status,
         "models": models,
-        "evaluation_version": version_of(models),
+        "evaluation_version": eval_current,
+        # 版本口径只在这里落一次：渲染面、看板、状态栏与判据都读这一块，
+        # 不在各自的代码里重新解释 same/minor/major。
+        "versions": {
+            "evaluation": {
+                "current": eval_current,
+                "previous": eval_previous,
+                "relation": version_relation,
+                "carried": carried_versions,
+            },
+            "progress": {
+                "current": progress_version,
+                "contract": versions.normalize((progress_model or {}).get("version")),
+                "official": progress_official,
+                "from_snapshot": progress_snapshot,
+            },
+        },
         "version_change": version_change_summary(prev_rows, models),
         "changes": changes,
         "rename_lines": rename_lines(changes),

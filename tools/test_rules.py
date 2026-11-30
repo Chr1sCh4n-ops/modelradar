@@ -1442,6 +1442,17 @@ class TestWatchlistGrow(unittest.TestCase):
         self.assertTrue(any("一行都没命中" in l for l in logs), logs)
         self.assertTrue(any("zzz-not-a-model" in l for l in logs), logs)
 
+    def test_payload_发布版本口径块(self):
+        """版本口径只落一份：渲染面/看板/判据都读 payload.versions，不再各自解释。"""
+        rounds, _ = self._pipeline(self.CFG, [self._aa(self.ROWS)])
+        block = rounds[0][0]["versions"]
+        self.assertEqual(block["evaluation"]["current"], "5.0")
+        self.assertEqual(block["evaluation"]["relation"], "unknown",
+                         "没有上一轮可比时关系是 unknown，不是 same")
+        self.assertEqual(block["progress"]["current"], "1",
+                         "Progress 轴的 v1 必须规范化成 1")
+        self.assertEqual(block["progress"]["contract"], "1")
+
     def test_AA降级轮不改写词表(self):
         """主源挂掉时沿用旧快照：那批行派生不出新东西，还在故障期间改公共输入。"""
         def boom(url):
