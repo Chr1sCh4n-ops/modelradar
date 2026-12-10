@@ -34,8 +34,8 @@ class TaskRadius(unittest.TestCase):
         self.assertAlmostEqual((slow ** 2) / (R.R_MAX ** 2), R.TASK_MIN_FRACTION, places=2)
         self.assertAlmostEqual((fast ** 2) / (slow ** 2), 25.0, places=2,
                                msg="最慢 4% 面积 → 快慢面积比 1:25")
-        # 几何中点耗时给出 u=.5，面积分数 .04+.96×.5=.52
-        self.assertAlmostEqual((mid ** 2) / (R.R_MAX ** 2), 0.52, delta=0.005)
+        # 几何中点耗时给出 u=.5，平方后面积分数 .04+.96×.25=.28
+        self.assertAlmostEqual((mid ** 2) / (R.R_MAX ** 2), 0.28, delta=0.005)
 
     def test_单调且夹在有效范围内(self):
         times = [1, 2, 5, 10, 100, 1000, 10000]
@@ -46,7 +46,7 @@ class TaskRadius(unittest.TestCase):
         self.assertEqual(R.task_radius(100000, 1, 10000), R.TASK_R_MIN, "高于域上限夹到 0")
 
     def test_同一耗时全部相同给中间值(self):
-        self.assertEqual(R.task_radius(60, 60, 60), 10.8)
+        self.assertEqual(R.task_radius(60, 60, 60), 7.9)
         self.assertEqual(R.task_radius(60, 60, 60), R.task_radius(999, 999, 999))
 
     def test_缺失或非法耗时给2px占位(self):
@@ -144,7 +144,7 @@ class TaskBubbleSvg(unittest.TestCase):
             row("B", index=44, apt_usd=2.0, tok_s=200, time_per_task_s=60),
         ])
         R.apply_task_radii(equal)
-        self.assertEqual([p["r_task"] for p in equal], [10.8, 10.8])
+        self.assertEqual([p["r_task"] for p in equal], [7.9, 7.9])
         none, _, _ = self._load([
             row("A", index=40, apt_usd=0.5, tok_s=100),
             row("B", index=44, apt_usd=2.0, tok_s=200),

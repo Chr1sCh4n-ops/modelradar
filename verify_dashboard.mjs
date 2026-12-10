@@ -2222,7 +2222,7 @@ if (!chartPath || !existsSync(chartPath)) {
   const task = snap();
   ok('键盘/开关切换后 aria-checked=true、模式 task、标题跟着换',
      task.mode === 'task' && task.aria === 'true'
-       && box.checked === true && cap.textContent === '气泡面积 = 任务耗时（越快越大）',
+       && box.checked === true && cap.textContent === '气泡面积 = 任务耗时（log 位置平方压缩，越快越大）',
      `${task.mode}｜${task.aria}｜${cap.textContent}`);
   ok('任务模式每个气泡半径 = data-r-task（缺耗时=2 且带 data-task-missing）',
      marks.every(g => {
@@ -2245,7 +2245,7 @@ if (!chartPath || !existsSync(chartPath)) {
     const lo = Math.min(...tp.map(x => x.tp)), hi = Math.max(...tp.map(x => x.tp));
     const fast = tp.find(x => x.tp === lo), slow = tp.find(x => x.tp === hi);
     const rf = +nodeOfMark(fast.g).attrs.r, rs = +nodeOfMark(slow.g).attrs.r;
-    ok('任务面积边界：最快 100%（r=15）、最慢 4%（r=3），log10 反比归一、面积随 u 线性',
+    ok('任务面积边界：最快 100%（r=15）、最慢 4%（r=3），log10 反比归一、面积随 u² 压缩',
        Math.abs(taskAreaExpected(rf, 15) - 1) < 1e-9
        && Math.abs(taskAreaExpected(rs, 15) - 0.04) < 1e-9,
        `fast ${lo}s r=${rf}→${taskAreaExpected(rf, 15).toFixed(3)}；slow ${hi}s r=${rs}→${taskAreaExpected(rs, 15).toFixed(3)}`);
@@ -2548,11 +2548,11 @@ if (D0.models.length) {
     const v = +t, lo = dom1.min, hi = dom1.max;
     const u = hi > lo ? Math.min(1, Math.max(0, (Math.log10(hi) - Math.log10(v))
                                             / (Math.log10(hi) - Math.log10(lo)))) : 0.5;
-    const want = 14 * Math.sqrt(0.04 + 0.96 * u);
+    const want = 14 * Math.sqrt(0.04 + 0.96 * u * u);
     const got = +(circleOf(g).getAttribute('r'));
     if (Math.abs(got - want) > 0.02) geomBad.push(`${g.getAttribute('data-n')}: ${got} ≠ ${want}`);
   }
-  ok('看板任务半径逐点复算：r=14·√(.04+.96u)，u 由当前图上有效耗时 log10 反比归一',
+  ok('看板任务半径逐点复算：r=14·√(.04+.96u²)，u 由当前图上有效耗时 log10 反比归一',
      validTask.length > 0 && geomBad.length === 0,
      `${validTask.length} 个有效点；${geomBad.slice(0, 2).join(' | ')}`);
 
@@ -2562,7 +2562,7 @@ if (D0.models.length) {
     const fast = validTask.find(x => +x.t === loT), slow = validTask.find(x => +x.t === hiT);
     const rf = +circleOf(fast.g).getAttribute('r');
     const rs = +circleOf(slow.g).getAttribute('r');
-    ok('看板任务面积边界：最快 100%（r=14）、最慢 4%（r=2.8）',
+    ok('看板任务面积边界：最快 100%（r=14）、最慢 4%（r=2.8），面积随 u² 压缩',
        Math.abs(taskAreaExpected(rf, 14) - 1) < 1e-9
        && Math.abs(taskAreaExpected(rs, 14) - 0.04) < 1e-9,
        `fast ${loT}s r=${rf}；slow ${hiT}s r=${rs}`);
@@ -2590,7 +2590,7 @@ if (D0.models.length) {
     ? Math.min(1, Math.max(0, (Math.log10(dom1.max) - Math.log10(240))
       / (Math.log10(dom1.max) - Math.log10(dom1.min)))) : 0.5;
   ok('看板任务估计点：按 estimate 定半径、带 data-task-est、悬停标 ≈ 与口径',
-     !!estTaskMark && Math.abs(estR - 14 * Math.sqrt(0.04 + 0.96 * estU)) <= 0.02
+     !!estTaskMark && Math.abs(estR - 14 * Math.sqrt(0.04 + 0.96 * estU * estU)) <= 0.02
        && estTaskMark.getAttribute('data-task-est') === '240'
        && !estTaskMark._cls.has('est') && !estTaskMark._cls.has('band')
        && /任务耗时 ≈4min/.test(tipTextOf(estTaskMark))
@@ -2660,7 +2660,7 @@ if (D0.models.length) {
     const lo = dom1.min, hi = dom1.max;
     const u = hi > lo ? Math.min(1, Math.max(0, (Math.log10(hi) - Math.log10(t))
                                             / (Math.log10(hi) - Math.log10(lo)))) : 0.5;
-    const want = Math.round(2 * 34 * Math.sqrt(0.04 + 0.96 * u));
+    const want = Math.round(2 * 34 * Math.sqrt(0.04 + 0.96 * u * u));
     if (Math.abs(w - want) > 1) legendBad.push(`${k}: ${w} ≠ ${want}`);
     return w;
   }).filter(v => v !== null);
@@ -2734,7 +2734,7 @@ if (D0.models.length) {
       ? Math.min(1, Math.max(0, (Math.log10(stDom.max) - Math.log10(v))
                               / (Math.log10(stDom.max) - Math.log10(stDom.min))))
       : 0.5;
-    return Math.abs(+circleOf(g).getAttribute('r') - 14 * Math.sqrt(0.04 + 0.96 * u)) > 0.02;
+    return Math.abs(+circleOf(g).getAttribute('r') - 14 * Math.sqrt(0.04 + 0.96 * u * u)) > 0.02;
   });
   ok('看板从存储恢复时半径按当前数据集重算（不是只恢复开关文案）',
      stValid.length > 0 && stBad.length === 0,
@@ -2799,11 +2799,11 @@ if (D0.models.length) {
     .filter(x => x.t !== null && x.t !== '' && +x.t > 0);
   const dynBad = dynValid.filter(({ g }) =>
     Math.abs(+circleOf(g).getAttribute('r')
-             - 14 * Math.sqrt(0.04 + 0.96 * 0.5)) > 0.02);
+             - 14 * Math.sqrt(0.04 + 0.96 * 0.25)) > 0.02);
   ok('数据更新后 caption 仍按存储的模式显示，不回落速度',
      dyn.sizebytask.checked === true && dynSvg.getAttribute('data-size-mode') === 'task'
        && /任务耗时/.test(dyn['size-caption'].textContent), '');
-  ok('数据更新后半径按新数据域重算：全部同耗时 → u=.5 → r=14√.52',
+  ok('数据更新后半径按新数据域重算：全部同耗时 → u=.5 → r=14√.28',
      dynDom.min === 500 && dynDom.max === 500 && dynValid.length > 0 && dynBad.length === 0,
      `域 ${dynDom.min}~${dynDom.max}；${dynValid.length} 点，错 ${dynBad.length}`);
 }
@@ -2845,16 +2845,16 @@ if (D0.models.length) {
   }
   ok('Python task_radius 与看板 taskScatR 逐探针同构（log10 反比、夹紧、缺失→2；面积分数误差≤0.005）',
      !!py && areaBad.length === 0, pyErr || areaBad.slice(0, 3).join(' | '));
-  ok('相等耗时边界两面都取 u=.5，面积分数 .52（不是旧 u² 的 .28）',
+  ok('相等耗时边界两面都取 u=.5，面积分数 .28（u² 压缩）',
      !!py && Math.abs((T.taskUOf(payload.equal, { min: 100, max: 100 }) ?? NaN) - 0.5) < 1e-12
        && Math.abs((py.equal / 15) ** 2 - (T.taskAreaOf?.(0.5) ?? NaN)) < 0.005
-       && Math.abs(T.taskAreaOf(0.5) - 0.52) < 1e-12,
+       && Math.abs(T.taskAreaOf(0.5) - 0.28) < 1e-12,
      py ? `py r=${py.equal} · js u=${T.taskUOf(payload.equal, { min: 100, max: 100 })}` : pyErr);
   const decadeAreas = [10, 100, 1000].map(t => (T.taskScatR(t, { min: 10, max: 1000 }) / 14) ** 2);
-  ok('面积 .04→1 边界两面一致，且 log10 等步：10/100/1000 → 1/.52/.04',
+  ok('面积 .04→1 边界两面一致，且 log10 等步：10/100/1000 → 1/.28/.04',
      !!py && Math.abs(py.area_min - 1) < 1e-9 && Math.abs(py.area_max - 0.04) < 1e-9
        && Math.abs(T.taskAreaOf(0) - 0.04) < 1e-12 && Math.abs(T.taskAreaOf(1) - 1) < 1e-12
-       && decadeAreas.every((a, i) => Math.abs(a - [1, 0.52, 0.04][i]) < 0.005),
+       && decadeAreas.every((a, i) => Math.abs(a - [1, 0.28, 0.04][i]) < 0.005),
      py ? `py ${py.area_min.toFixed(3)}/${py.area_max.toFixed(3)}；js ${decadeAreas.map(a => a.toFixed(3)).join('/')}` : pyErr);
   // 看板真函数：>100 不夹、0 有效、half-up；与 Python 的数值口径一致。
   // 看板 thinkRatioOf 从 total_s/tok_s 现算 think；tok=100 时 think=total−5。

@@ -13,7 +13,6 @@
     "ling",
     "mimo",
     "minimax",
-    "mistral",
     "muse",
     "qwen",
     "step",
@@ -26,7 +25,7 @@
     "at": "2026-11-24 20:06:51",
     "mode": "full",
     "top_n": 71,
-    "derived_count": 17,
+    "derived_count": 16,
     "added": [
       "claude",
       "gpt",
@@ -55,11 +54,6 @@
       },
       "minimax": {
         "rows": 2,
-        "creators": 1,
-        "head": 1.0
-      },
-      "mistral": {
-        "rows": 4,
         "creators": 1,
         "head": 1.0
       },
@@ -133,8 +127,7 @@
       "Xiaomi",
       "MiniMax",
       "StepFun",
-      "Joy Future Academy",
-      "Mistral"
+      "Joy Future Academy"
     ],
     "vendors": {
       "Anthropic": {
@@ -216,12 +209,10 @@
         "best_rank": 66,
         "rows": 1,
         "name": "JoyAI-VL-Preview"
-      },
-      "Mistral": {
-        "best_rank": 71,
-        "rows": 4,
-        "name": "Mistral Large 4 (high)"
       }
     }
-  }
+  },
+  "keyword_dormant": [
+    "mistral"
+  ]
 }
