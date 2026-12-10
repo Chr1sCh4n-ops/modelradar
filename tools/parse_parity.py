@@ -71,19 +71,27 @@ def dl_lxml(html: str) -> list[dict]:
     tables = doc.xpath("//table")
     if not tables:
         return []
+    header = F.dl_column_map([
+        " ".join(th.itertext()).strip() for th in tables[0].xpath(".//th")
+    ])
     out = []
     for tr in tables[0].xpath(".//tr"):
         cells = [" ".join(td.itertext()).strip() for td in tr.xpath(".//td")]
         if len(cells) < 4:
             continue
-        if F.num(cells[3]) is not None and F.num(cells[2]) is None:
+        if header:
+            rank = cells[header["rank"]] if "rank" in header else ""
+            name = cells[header["name"]]
+            creator = cells[header["creator"]]
+            index = cells[header["index"]]
+        elif F.num(cells[3]) is not None and F.num(cells[2]) is None:
             rank, name, creator, index = cells[0], cells[1], cells[2], cells[3]
         else:
             rank, name, index, creator = cells[0], cells[1], cells[2], cells[3]
         idx_v = F.num(index)
         if idx_v is None:
             continue
-        name = re.sub(r"\s*更多成绩\s*$", "", name).strip()
+        name = re.sub(r"\s*更多成绩.*$", "", name).strip()
         out.append({"rank": rank, "name": name, "index": idx_v, "creator": creator})
     return out
 

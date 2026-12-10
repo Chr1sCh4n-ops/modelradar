@@ -23,6 +23,24 @@ class DataLearnerLayout(unittest.TestCase):
         self.assertEqual(rows[1]["name"], "Gemini 4 Carbon high")
         self.assertEqual(rows[1]["creator"], "Google DeepMind")
 
+    def test_header_reordered_and_extra_columns(self):
+        html = """
+        <table>
+          <thead><tr><th>模型</th><th>智能指数</th><th>开源状态</th>
+              <th>厂商</th><th>排名</th></tr></thead>
+          <tbody>
+            <tr><td>Claude Fable 5.2 max 更多成绩</td><td>65</td>
+                <td>闭源</td><td>Anthropic</td><td>1</td></tr>
+          </tbody>
+        </table>
+        """
+        rows = F.parse_datalearner(html)
+        self.assertEqual(rows, [{
+            "rank": "1", "name": "Claude Fable 5.2 max",
+            "index": 65, "creator": "Anthropic",
+        }])
+
+
     def test_old_layout_still_parses(self):
         html = """
         <table>
