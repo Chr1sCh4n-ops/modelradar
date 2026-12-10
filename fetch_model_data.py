@@ -2007,27 +2007,57 @@ def parse_openrouter_usage(payload: bytes) -> tuple[dict[str, dict], dict]:
 
 # --------------------------------------------------------------------------- 源 3：DataLearner
 
+def dl_column_map(labels: list[str]) -> dict[str, int]:
+    """按表头语义映射 DataLearner 列，列重排/加列时不用改位置常量。"""
+    out: dict[str, int] = {}
+    for i, raw in enumerate(labels):
+        label = (raw or "").strip()
+        if not label:
+            continue
+        if "排名" in label or "名次" in label:
+            out.setdefault("rank", i)
+        elif "模型" in label or "名称" in label:
+            out.setdefault("name", i)
+        elif "厂商" in label or "开发" in label:
+            out.setdefault("creator", i)
+        elif "指数" in label or "分数" in label or "得分" in label or "智能" in label:
+            out.setdefault("index", i)
+    return out if {"name", "creator", "index"} <= out.keys() else {}
+
+
 def parse_datalearner(html: str) -> list[dict]:
     doc = html_tables.parse(html)
     tables = html_tables.find_tables(doc)
     if not tables:
         return []
+    table = tables[0]
+    header: dict[str, int] = {}
+    for tr in html_tables.rows_any(table):
+        ths = [n for n in tr.find_all("th")]
+        if ths:
+            header = dl_column_map([html_tables.cell_text(th) for th in ths])
+            if header:
+                break
     out = []
-    for tr in html_tables.rows_any(tables[0]):
+    for tr in html_tables.rows_any(table):
         cells = [html_tables.cell_text(td) for td in html_tables.cells(tr)]
         if len(cells) < 4:
             continue
-        # 2026-12-10 源改为：排名 / 名称 / 厂商 / 指数 / 成本 / 日期 / 开源。
-        # 旧版是：排名 / 名称 / 指数 / 厂商。用第 3、4 列的类型判断，
-        # 不依赖表头（源没有稳定 thead）。
-        if num(cells[3]) is not None and num(cells[2]) is None:
+        if header:
+            rank = cells[header["rank"]] if "rank" in header else ""
+            name = cells[header["name"]]
+            creator = cells[header["creator"]]
+            index = cells[header["index"]]
+        # 无表头时按类型兜底：新版是 排名/名称/厂商/指数，
+        # 旧版是 排名/名称/指数/厂商。
+        elif num(cells[3]) is not None and num(cells[2]) is None:
             rank, name, creator, index = cells[0], cells[1], cells[2], cells[3]
         else:
             rank, name, index, creator = cells[0], cells[1], cells[2], cells[3]
         idx_v = num(index)
         if idx_v is None:
             continue
-        name = re.sub(r"\s*更多成绩\s*$", "", name).strip()
+        name = re.sub(r"\s*更多成绩.*$", "", name).strip()
         out.append({"rank": rank, "name": name, "index": idx_v, "creator": creator})
     return out
 
