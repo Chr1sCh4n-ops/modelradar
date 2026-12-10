@@ -2017,10 +2017,17 @@ def parse_datalearner(html: str) -> list[dict]:
         cells = [html_tables.cell_text(td) for td in html_tables.cells(tr)]
         if len(cells) < 4:
             continue
-        rank, name, index, creator = cells[0], cells[1], cells[2], cells[3]
+        # 2026-12-10 源改为：排名 / 名称 / 厂商 / 指数 / 成本 / 日期 / 开源。
+        # 旧版是：排名 / 名称 / 指数 / 厂商。用第 3、4 列的类型判断，
+        # 不依赖表头（源没有稳定 thead）。
+        if num(cells[3]) is not None and num(cells[2]) is None:
+            rank, name, creator, index = cells[0], cells[1], cells[2], cells[3]
+        else:
+            rank, name, index, creator = cells[0], cells[1], cells[2], cells[3]
         idx_v = num(index)
         if idx_v is None:
             continue
+        name = re.sub(r"\s*更多成绩\s*$", "", name).strip()
         out.append({"rank": rank, "name": name, "index": idx_v, "creator": creator})
     return out
 

@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import sys
 from pathlib import Path
+import re
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import fetch_model_data as F      # noqa: E402
@@ -75,10 +76,14 @@ def dl_lxml(html: str) -> list[dict]:
         cells = [" ".join(td.itertext()).strip() for td in tr.xpath(".//td")]
         if len(cells) < 4:
             continue
-        rank, name, index, creator = cells[0], cells[1], cells[2], cells[3]
+        if F.num(cells[3]) is not None and F.num(cells[2]) is None:
+            rank, name, creator, index = cells[0], cells[1], cells[2], cells[3]
+        else:
+            rank, name, index, creator = cells[0], cells[1], cells[2], cells[3]
         idx_v = F.num(index)
         if idx_v is None:
             continue
+        name = re.sub(r"\s*更多成绩\s*$", "", name).strip()
         out.append({"rank": rank, "name": name, "index": idx_v, "creator": creator})
     return out
 
