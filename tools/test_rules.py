@@ -2585,7 +2585,7 @@ class TestTaskRadius(unittest.TestCase):
     """按任务耗时编码面积：u 由 log10 反比归一，面积 .04→1；缺失画 2px 空心环。
 
     口径：u = clamp((log10(tmax) − log10(t)) / (log10(tmax) − log10(tmin)), 0, 1)，
-    面积分数 = .04 + .96u，r = 15·√分数。面积直接线性跟上 u，不再乘 u²；
+    面积分数 = .04 + .96·u²，r = 15·√分数：u 先 log10 反比归一，再平方压缩；
     log10 与 ln 只差常数倍，在归一化比值里完全等价。所有点同耗时 u=.5，
     不偏袒最快或最慢。默认 TPS 半径 r 一个字节都不改，任务半径只新增在 data-r-task。
     """
@@ -2603,19 +2603,19 @@ class TestTaskRadius(unittest.TestCase):
         self.assertAlmostEqual((slow / R.R_MAX) ** 2, 0.04, places=12)
         self.assertAlmostEqual((fast / slow) ** 2, 25.0, places=6,
                                msg="快慢面积比应为 1:25（.04 起点）")
-        # log10 中点 u=.5 => 面积 .04+.96×.5=.52，r=10.8
-        self.assertEqual(R.task_radius(100, 10, 1000), 10.8)
-        self.assertAlmostEqual(R.task_radius(100, 10, 1000), 15 * math.sqrt(0.52), places=1)
-        # 等对数步长：每差十倍耗时 u 走 .5 步，面积分数 1→.52→.04 等步下降
+        # log10 中点 u=.5，平方后面积 .04+.96×.25=.28，r=7.9
+        self.assertEqual(R.task_radius(100, 10, 1000), 7.9)
+        self.assertAlmostEqual(R.task_radius(100, 10, 1000), 15 * math.sqrt(0.28), places=1)
+        # 等对数步长：每差十倍耗时 u 走 .5 步，面积分数 1→.28→.04
         areas = [(R.task_radius(t, 10, 1000) / R.R_MAX) ** 2 for t in (10, 100, 1000)]
-        for got, want in zip(areas, (1.0, 0.52, 0.04)):
+        for got, want in zip(areas, (1.0, 0.28, 0.04)):
             self.assertAlmostEqual(got, want, delta=0.005)
         # 耗时越长半径越小（快者更大）
         radii = [R.task_radius(t, 10, 1000) for t in (10, 50, 100, 500, 1000)]
         self.assertEqual(radii, sorted(radii, reverse=True))
         # 全部同耗时 => u=.5，不能拿 0 或 1 偏袒
         self.assertEqual(R.task_radius(100, 100, 100), R.task_radius(50, 50, 50))
-        self.assertAlmostEqual(R.task_radius(100, 100, 100), 15 * math.sqrt(0.52), places=1)
+        self.assertAlmostEqual(R.task_radius(100, 100, 100), 15 * math.sqrt(0.28), places=1)
         # 域外值按端点夹紧
         self.assertEqual(R.task_radius(5, 10, 1000), R.R_MAX)
         self.assertEqual(R.task_radius(2000, 10, 1000), R.TASK_R_MIN)
@@ -2677,7 +2677,7 @@ class TestTaskRadius(unittest.TestCase):
             elif name == "Slow (max)":
                 self.assertEqual(rt, R.TASK_R_MIN)
             elif name == "Band (max)":
-                self.assertEqual(rt, 10.8, "中间耗时面积 .52")
+                self.assertEqual(rt, 7.9, "中间耗时面积 .28")
             self.assertTrue(math.isfinite(r) and r > 0)
         html = R.build_html(svg, "2026-10-13 07:30", False)
         self.assertIn('id="task-size"', html)

@@ -4,7 +4,8 @@
 取色优先级，每一步都是可度量的判据，来了新厂商不用改代码：
   1. config 里的显式覆盖（逃生舱，默认空，只用于人工纠错）；
   2. 该厂商 logo 的 SVG 里解析出的 theme —— 复用 extract_logo_palette，
-     不在这里再写一遍读 SVG 的逻辑；
+     不在这里再写一遍读 SVG 的逻辑；theme 过深/过浅时，再按出现次数
+     从同一份 colors 里取下一个可用品牌色（例如 Amazon 的橙 #FF6200）；
   3. SVG 没给出可用品牌色（纯黑白、或压根没有 logo 文件，如 Kimi）时按厂商名生成色相：
      crc32 定起点 + 黄金角步进，并与所有已定色保持 ΔE ≥ MIN_DE_GEN。
      「没有信号」不等于「跟大家一起变灰」。
@@ -27,7 +28,7 @@ import zlib
 from colorsys import hls_to_rgb, rgb_to_hls
 
 SAT_MIN = 0.20          # 低于这个饱和度 = logo 没给出品牌色信号（黑/白/灰）
-LUM_MIN, LUM_MAX = 0.08, 0.90
+LUM_MIN, LUM_MAX = 0.24, 0.84   # 极深/极浅都不当标识色（深底上会糊成背景）
 MIN_DE = 16.0           # 两家真色的 CIELAB 距离小于它 → 判定撞脸，需要拆开
 MIN_DE_GEN = 30.0       # 生成色本来就没有品牌包袱，要求更宽一点
 GOLDEN = 137.50776      # 黄金角：连续生成的色相天然散开，不会挤成一坨
@@ -122,13 +123,26 @@ def gen_color(slug: str, taken: list[str]) -> str:
 
 
 def _theme_of(palette: dict, slug: str) -> tuple[str | None, str]:
-    """从 logo 配色表取 theme，并说明它是从 SVG 解析出来的还是兜底表给的。"""
+    """从 logo 配色表取一个可用品牌色，并说明来源。
+
+    theme 是主色，但纯黑/纯白或过深过浅的色不能直接当图上标识色。
+    这时按 colors 的出现次数（同次数保持 SVG 顺序）取下一个可用色，
+    而不是直接落到按名生成 —— Amazon 的 #161D26 不合格，同一份配色里
+    还有 #FF6200。
+    """
     ent = palette.get(slug) or {}
-    theme = ent.get("theme")
-    if not theme:
-        return None, "none"
-    seen = {str(c).upper() for c in ent.get("colors") or []}
-    return theme, ("svg" if theme.upper() in seen else "curated")
+    colors = [str(c).upper() for c in ent.get("colors") or []]
+    counts = {str(k).upper(): v for k, v in (ent.get("counts") or {}).items()}
+    seen = set(colors)
+    theme = str(ent.get("theme") or "").upper() or None
+    if theme and usable(theme):
+        return theme, ("svg" if theme in seen else "curated")
+    ranked = sorted(enumerate(colors),
+                    key=lambda pair: (-counts.get(pair[1], 0), pair[0]))
+    for _, cand in ranked:
+        if cand != theme and usable(cand):
+            return cand, ("svg+alt" if theme else "svg")
+    return None, "none"
 
 
 def _clash(a: str, b: str) -> bool:

@@ -26,9 +26,12 @@ import re
 R_MAX = 15.0
 R_MIN = 2.0
 # 按任务耗时模式的面积编码：最慢仍有 4% 面积，最快 100%。u 先做 log10 反比归一
-# （与 x 轴成本轴同一种对数压缩），面积直接线性跟上 u，不再乘 u² 做对比曲线；
-# 下限 .2·R_MAX（15px 画布上为 3px）让最慢点与「没测到耗时」的 2px 空心环仍分得开。
+# （与 x 轴成本轴同一种对数压缩），再按 TASK_AREA_POWER 平方压缩：任务耗时是
+# 输出 token / TPS 的估算，长 reasoning 输出会把 2,000s+ 的长尾拉得很开；平方压的是
+# log 位置（不是对秒数开根，那会被 log 归一化抵消）。下限 .2·R_MAX 让最慢点与
+# 「没测到耗时」的 2px 空心环仍分得开。
 TASK_MIN_FRACTION = 0.04
+TASK_AREA_POWER = 2.0
 TASK_R_MIN = 0.2 * R_MAX
 R_MISSING = R_MIN
 
@@ -53,7 +56,9 @@ def task_area_fraction(value, tmin, tmax) -> float | None:
     """任务耗时 → 面积分数（.04–1）；任一输入无效返回 None。
 
     u = clamp((log10(tmax) − log10(t)) / (log10(tmax) − log10(tmin)), 0, 1)
-    面积分数 = .04 + .96u。tmin == tmax（或域退化）时 u = .5，不拿 0 或 1 偏袒任何一档。
+    面积分数 = .04 + .96·u²。tmin == tmax（或域退化）时 u=.5、面积 .28，不偏袒。
+    平方压的是 log 归一化后的位置：长 reasoning 输出的 2,000s+ 长尾不再占大片面积；
+    对秒数开根会被 log 归一化抵消，不是这里要的效果。
     任一同一底数的对数结果相同：ln 与 log10 只差常数倍，在比值里约掉。
     """
     t = valid_task_time(value)
@@ -64,7 +69,7 @@ def task_area_fraction(value, tmin, tmax) -> float | None:
         u = 0.5
     else:
         u = (math.log10(hi) - math.log10(t)) / (math.log10(hi) - math.log10(lo))
-        u = min(1.0, max(0.0, u))
+    u = min(1.0, max(0.0, u)) ** TASK_AREA_POWER
     return TASK_MIN_FRACTION + (1.0 - TASK_MIN_FRACTION) * u
 
 

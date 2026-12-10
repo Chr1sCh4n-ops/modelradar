@@ -120,6 +120,8 @@ def load_config() -> dict:
     out["keyword_include_pinned"] = _union([seed.get("keyword_include_pinned"),
                                             live.get("keyword_include_pinned")])
     out["keyword_exclude"] = _union([seed.get("keyword_exclude"), live.get("keyword_exclude")])
+    # dormant 是运行状态，只认真身；种子不提供默认值，避免新机器继承别人的暂停表。
+    out["keyword_dormant"] = list(live.get("keyword_dormant") or [])
     ov = dict(seed.get("vendor_brand_color_override") or {})
     ov.update(live.get("vendor_brand_color_override") or {})   # 真身里改过的算最终值
     out["vendor_brand_color_override"] = ov
@@ -2475,8 +2477,9 @@ def refresh_watchlist(aa_rows: list[dict], top_n: int = WATCHLIST_TOP_N) -> dict
     pinned = list(cfg.get("keyword_include_pinned", []))
     r = resolve_watchlist(aa_rows, top_n, set(old) | set(pinned))
     derived = r["derived"]
+    dormant = set(cfg.get("keyword_dormant") or [])
     cfg["keyword_include_pinned"] = pinned
-    cfg["keyword_include"] = sorted(set(derived) | set(pinned))
+    cfg["keyword_include"] = sorted((set(derived) | set(pinned)) - (dormant - set(pinned)))
     cfg["_watchlist_derived"] = _watchlist_meta(
         aa_rows, r["effective_top_n"], derived, "full",
         sorted(set(cfg["keyword_include"]) - set(old)), r)
@@ -2517,7 +2520,8 @@ def grow_watchlist(aa_rows: list[dict], top_n: int = WATCHLIST_TOP_N) -> dict:
         return {"added": [], "old": old, "new": old, "derived": derived,
                 "rows_before": rows_before, "rows_after": rows_before, **boundary}
 
-    new_list = sorted(set(old) | set(derived) | set(pinned))
+    dormant = set(cfg.get("keyword_dormant") or [])
+    new_list = sorted((set(old) | set(derived) | set(pinned)) - (dormant - set(pinned)))
     cfg["keyword_include"] = new_list
     cfg["keyword_include_pinned"] = pinned
     cfg["_watchlist_derived"] = _watchlist_meta(
@@ -2535,6 +2539,78 @@ def grow_watchlist(aa_rows: list[dict], top_n: int = WATCHLIST_TOP_N) -> dict:
     rows_after = sum(1 for r in aa_rows if want_row(r, new_list, kw_exc))
     return {"added": added, "old": old, "new": new_list, "derived": derived,
             "rows_before": rows_before, "rows_after": rows_after, **boundary}
+
+
+def plan_watchlist_transition(cfg: dict, aa_rows: list[dict],
+                              active: set[str]) -> dict:
+    """按本轮 active 厂商恢复/暂停词，返回纯结果，不落盘。"""
+    include = list(cfg.get("keyword_include") or [])
+    dormant = list(cfg.get("keyword_dormant") or [])
+    pinned = set(cfg.get("keyword_include_pinned") or [])
+    words = set(include) | set(dormant) | pinned
+    matched = {
+        w: {r.get("creator") or "" for r in aa_rows if want_row(r, [w], [])}
+        for w in words
+    }
+    restored = []
+    for word in list(dormant):
+        hit = matched.get(word, set())
+        if word in pinned or (hit & active):
+            dormant.remove(word)
+            include.append(word)
+            restored.append(word)
+    paused = []
+    for word in list(include):
+        if word in pinned:
+            continue
+        hit = matched.get(word, set())
+        # 只暂停“本轮确实命中、但命中的厂商全不在 active”的词。
+        # 零命中可能是改名/写法失配，交给 zero_hit_words 报，不在这里静默删。
+        if hit and not (hit & active):
+            include.remove(word)
+            dormant.append(word)
+            paused.append(word)
+    return {
+        "include": sorted(set(include)),
+        "dormant": sorted(set(dormant)),
+        "paused": sorted(paused),
+        "restored": sorted(restored),
+    }
+
+
+def apply_watchlist_transition(cfg: dict, plan: dict, active: set[str]) -> None:
+    cfg["keyword_include"] = plan["include"]
+    cfg["keyword_dormant"] = plan["dormant"]
+    cfg["_watchlist_policy"] = {
+        "at": now_str(),
+        "active": sorted(active),
+        "dormant": plan["dormant"],
+        "paused": plan["paused"],
+        "restored": plan["restored"],
+        "method": "sol_sonnet_band_ttl",
+    }
+    save_config(cfg)
+
+
+def _watchlist_band_active() -> set[str] | None:
+    """调用只读回放器，取当前 Stage 2 active 厂商。失败返回 None，调用方 fail-open。"""
+    script = HERE / "watchlist_band.py"
+    if not script.is_file():
+        return None
+    try:
+        r = subprocess.run(
+            [sys.executable, "-B", str(script), "--json", "--seed-current"],
+            capture_output=True, text=True, timeout=120,
+        )
+        if r.returncode != 0:
+            log(f"watchlist 回放失败（exit {r.returncode}）：{(r.stderr or '')[-300:]}")
+            return None
+        data = json.loads(r.stdout)
+        active = set((data.get("stage2") or {}).get("vendors") or [])
+        return active or None
+    except Exception as exc:  # noqa: BLE001
+        log(f"watchlist 回放失败，本轮不筛模型：{exc}")
+        return None
 
 
 def zero_hit_words(aa_rows: list[dict], kw_inc: list[str]) -> list[str]:
@@ -4904,11 +4980,30 @@ def run(sources: list[str], with_logos: bool, carry_from: dict | None = None) ->
     # 每次 diff 都会把它们报成「消失」，变动列表永远是噪音。
     kw_inc = cfg.get("keyword_include", [])
     kw_exc = cfg.get("keyword_exclude", [])
+    aa_all_rows = list(aa_rows)
     aa_rows = [r for r in aa_rows if want_row(r, kw_inc, kw_exc)]
 
     models: list[dict] = []
     if aa_rows:
         models = merge(aa_rows, or_models, dl_rows, cfg)
+    if models:
+        active = _watchlist_band_active()
+        if active:
+            before = list(models)
+            filtered = [m for m in before if m.get("creator") in active]
+            if filtered:
+                models = filtered
+                plan = plan_watchlist_transition(cfg, aa_all_rows, active)
+                if plan["paused"] or plan["restored"]:
+                    apply_watchlist_transition(cfg, plan, active)
+                    log(f"watchlist 状态机：active {len(active)} 家；"
+                        f"暂停 {plan['paused'] or '无'}；恢复 {plan['restored'] or '无'}")
+                else:
+                    log(f"watchlist 状态机：active {len(active)} 家；无词表变化")
+                log(f"watchlist 过滤模型：{len(before)} → {len(models)}"
+                    f"（去掉 {len(before) - len(models)} 行未 active 厂商）")
+            else:
+                log("⚠️ watchlist 状态机返回的 active 与当前模型无交集，本轮不筛模型")
     cfg["evaluation_version"] = current_version_of(models)
     version_relation = versions.relation(current_version_of(prev_rows.values()),
                                          current_version_of(models))
@@ -5236,6 +5331,8 @@ def run(sources: list[str], with_logos: bool, carry_from: dict | None = None) ->
         # 多发一份字段只会多一个能和 λ 对不上的地方。
         "task_size_penalty": penalty,
         "watchlist": cfg.get("keyword_include", []),
+        "watchlist_dormant": cfg.get("keyword_dormant", []),
+        "watchlist_policy": cfg.get("_watchlist_policy", {}),
         "brand_color": cfg.get("vendor_brand_color", {}),
         # 取色来源（svg/curated/generated/override[/+split/+collision]）一并给出：
         # 看板与回归判据要能区分"这就是它家品牌色"和"没信号、按名生成的"。

@@ -11,7 +11,7 @@
 约定（跟看板一致）：
   x = 每任务成本 apt_usd（对数轴）  y = 智能指数 index
   气泡**面积** 默认 ∝ tok_s（半径 = R_MAX·√x，下限只为看得见）  填充 = 厂商品牌色
-  可切到「按任务耗时显示大小」：面积分数 .04+.96u，u 由 log10(耗时) 反比归一化（越快越大）
+  可切到「按任务耗时显示大小」：面积分数 .04+.96u²，u 由 log10(耗时) 反比归一化（越快越大）
   无 tok_s 的点用比最慢真实点略小一号的整数半径占位（见 node_radius）
   同族同代次的档位（low/medium/high/xhigh/max）用厂商同色的细折线连成「能力线」，
    按推理档位固定顺序串联；黄色虚线 = Pareto 前沿（更便宜且更高分，不被任何点支配）
@@ -599,8 +599,8 @@ SIZE_JS = """(function(){
     });
     if (cap) {
       cap.textContent = !task ? '气泡面积 = 输出速度'
-        : (pen ? '气泡面积 = 任务耗时映射面积 × 甜区缩放（高于甜区加金环，面积不变）'
-               : '气泡面积 = 任务耗时（越快越大）')
+        : (pen ? '气泡面积 = 任务耗时面积 × 甜区缩放（log 位置平方压缩）'
+               : '气泡面积 = 任务耗时（log 位置平方压缩，越快越大）')
           + (penReady ? '' : '（本次数据无缩放参数，按原比例）');
     }
     var tip = document.getElementById('fetch-tip');
@@ -1000,10 +1000,12 @@ def point_tip(p: dict) -> str:
     # 成本与族卡行同一格式（`:g`）：`$4.0` 与 `$4` 是同一个数，两处写法不同会被读成两套口径。
     return (f'{p["n"]} · {p["c"]} · {score_label([p])}：{p["y"]:g} / {progress_cell(p)} · ${p["x"]:g}'
             f' · 任务耗时 {task_cell(p)}' + (f'（{note}）' if note else '')
+            + (f' · 输出 {p["otok"]:.0f} tok'
+               if isinstance(p.get("otok"), (int, float)) else '')
             + f'{think_bits} · {p["tok"]}'
             + (f' · TPS 保护 ×{p["tps_w"]:.2f}'
                if (p.get("tps_w") or 1.0) > 1.0 + 1e-9 else "")
-            + (" · 高于甜区（金环大小按 TPS）" if p.get("above_sweet") else "")
+            + (" · 高于甜区（柔光；悬停看金环）" if p.get("above_sweet") else "")
             + (carry_note(p) if p.get("carry") else ""))
 
 
@@ -1474,6 +1476,7 @@ def load_points() -> tuple[list[dict], list[dict], list[str]]:
             "f": bool(m.get("on_frontier")),
             # null 必须显示成「无数据」而不是 0，否则看着像真的测出 0 tok/s；
             # 有同族推估时也要说清是估的，别让"环的大小"冒充实测值。
+            "otok": m.get("output_tokens_per_task"),
             "tok": ((f"{speed_text(tok)} tok/s" + (f"（沿用 {m['tok_s_asof']}）" if m.get("tok_s_asof") else "")) if tok
                     else (f"≈{speed_text(est)} tok/s（{m.get('tok_s_est_note', '估计')}）" if est
                           else (f"{span(band, ' tok/s', cell=speed_text, sep='–')}（{m.get('tok_s_band_note', '同级参照带')}）"

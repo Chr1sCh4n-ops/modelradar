@@ -567,7 +567,8 @@
     return Math.min(1, Math.max(0, u));
   };
   // 面积直接线性跟上 log10 反比归一的 u（与 x 轴同一种对数压缩），不再乘 u²。
-  const taskAreaOf = u => 0.04 + 0.96 * u;
+  // 任务耗时的 log 位置再平方：长 reasoning 输出（2,000s+）不再占大片面积。
+  const taskAreaOf = u => 0.04 + 0.96 * u * u;
   // factor 缺省 1 时与改动前逐字节同构；收缩乘在**面积**上，所以半径取 √factor。
   // 下限 0.2·SCAT_R_MAX 与 render_scatter_svg 的 TASK_R_MIN 同义：
   // 收缩到极小仍要看得见，且与缺耗时的最小空心圆（R_MIN）分得开。
@@ -746,6 +747,8 @@
       const tipThink = thinkOf(p), tipRatio = thinkRatioOf(p);
       const tip = `${p.name} · ${progressText(p)} · $${p.apt_usd}`
         + ` · 任务耗时 ${taskTextOf(p)}` + (taskNoteOf(p) ? `（${taskNoteOf(p)}）` : '')
+        + (metricNum(p.output_tokens_per_task) !== null
+            ? ` · 输出 ${Math.round(p.output_tokens_per_task).toLocaleString('en-US')} tok` : '')
         + (tipThink === null ? '' : ` · 思考时间 ${timeCell(tipThink)}`)
         + (tipRatio === null ? '' : ` · 思考前摇 ${thinkRatioCell(p)}`)
         + ` · ${p.tok_s ? fmt(p.tok_s,0)+' t/s'
@@ -837,7 +840,7 @@
       let cap = sizeByTask
         ? (pen
             ? '气泡面积 = 任务耗时面积 × 甜区缩放（分数偏差 × TPS 保护，离前沿越近权重越大）；高于甜区用柔光，悬停看金环'
-            : '气泡面积 = 任务耗时（对数映射，任务越快面积越大；缺任务耗时的点为最小空心圆）')
+            : '气泡面积 = 任务耗时（log 位置平方压缩，任务越快面积越大；缺任务耗时的点为最小空心圆）')
         : '气泡面积 = 输出 tok/s（面积正比于速度，故半径取 √）';
       // 开关存在但载荷没参数时必须明说，否则用户点了没变化却以为已经缩放。
       if (sizeByTask && lowPenaltyOn && !PENALTY_READY)
