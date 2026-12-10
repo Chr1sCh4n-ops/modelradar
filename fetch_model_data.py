@@ -2022,7 +2022,38 @@ def dl_column_map(labels: list[str]) -> dict[str, int]:
             out.setdefault("creator", i)
         elif "指数" in label or "分数" in label or "得分" in label or "智能" in label:
             out.setdefault("index", i)
+        elif "成本" in label or "价格" in label or "费用" in label:
+            out.setdefault("cost", i)
+        elif "发布" in label or "日期" in label:
+            out.setdefault("date", i)
+        elif "开源" in label or "许可" in label:
+            out.setdefault("open", i)
     return out if {"name", "creator", "index"} <= out.keys() else {}
+
+
+def dl_seconds(text: str) -> float | None:
+    """DataLearner 的耗时列：41.2m / 2.4h / 30s / 850ms。"""
+    t = (text or "").strip().lower().replace(",", "")
+    m = re.match(r"^([0-9]+(?:\.[0-9]+)?)\s*(ms|s|m|h)?$", t)
+    if not m:
+        return None
+    value = float(m.group(1))
+    unit = m.group(2) or "s"
+    return value / 1000 if unit == "ms" else value * 60 if unit == "m" else value * 3600 if unit == "h" else value
+
+
+def dl_cost(text: str) -> float | None:
+    m = re.search(r"\$\s*([0-9]+(?:\.[0-9]+)?)", text or "")
+    return float(m.group(1)) if m else None
+
+
+def dl_open(text: str) -> bool | None:
+    t = (text or "").strip()
+    if "闭源" in t:
+        return False
+    if "开源" in t:
+        return True
+    return None
 
 
 def parse_datalearner(html: str) -> list[dict]:
@@ -2043,11 +2074,15 @@ def parse_datalearner(html: str) -> list[dict]:
         cells = [html_tables.cell_text(td) for td in html_tables.cells(tr)]
         if len(cells) < 4:
             continue
+        cost = date_s = open_s = ""
         if header:
             rank = cells[header["rank"]] if "rank" in header else ""
             name = cells[header["name"]]
             creator = cells[header["creator"]]
             index = cells[header["index"]]
+            cost = cells[header["cost"]] if "cost" in header else ""
+            date_s = cells[header["date"]] if "date" in header else ""
+            open_s = cells[header["open"]] if "open" in header else ""
         # 无表头时按类型兜底：新版是 排名/名称/厂商/指数，
         # 旧版是 排名/名称/指数/厂商。
         elif num(cells[3]) is not None and num(cells[2]) is None:
@@ -2058,7 +2093,15 @@ def parse_datalearner(html: str) -> list[dict]:
         if idx_v is None:
             continue
         name = re.sub(r"\s*更多成绩.*$", "", name).strip()
-        out.append({"rank": rank, "name": name, "index": idx_v, "creator": creator})
+        parts = [x.strip() for x in (cost or "").split("/")]
+        out.append({
+            "rank": rank, "name": name, "index": idx_v, "creator": creator,
+            "cost_usd": dl_cost(parts[0]) if parts else None,
+            "output_tokens": num(parts[1]) if len(parts) > 1 else None,
+            "time_s": dl_seconds(parts[2]) if len(parts) > 2 else None,
+            "release_date": date_s if re.match(r"^\d{4}-\d{2}-\d{2}$", date_s or "") else None,
+            "open_source": dl_open(open_s),
+        })
     return out
 
 
@@ -2665,9 +2708,9 @@ def merge(aa_rows: list[dict], or_models: dict, dl_rows: list[dict],
     kw_inc = cfg.get("keyword_include", [])
     kw_exc = cfg.get("keyword_exclude", [])
 
-    dl_index: dict[frozenset, float] = {}
+    dl_by_key: dict[frozenset, dict] = {}
     for r in dl_rows:
-        dl_index[frozenset(tokens(r["name"]) | tokens(r["creator"]))] = r["index"]
+        dl_by_key[frozenset(tokens(r["name"]) | tokens(r["creator"]))] = r
 
     out: list[dict] = []
     for row in aa_rows:
@@ -2724,12 +2767,36 @@ def merge(aa_rows: list[dict], or_models: dict, dl_rows: list[dict],
             "or_modalities": orr.get("modalities") or [],
             # models.dev 只作参考目录。保留它的值用于比较，不替换 OpenRouter 计费观测。
             "models_dev": orr.get("models_dev"),
-            "dl_index": dl_index.get(frozenset(tokens(row["name"]) | tokens(row["creator"]))),
+            "dl_index": (dl_by_key.get(frozenset(tokens(row["name"]) | tokens(row["creator"]))) or {}).get("index"),
+            "dl_cost_usd": (dl_by_key.get(frozenset(tokens(row["name"]) | tokens(row["creator"]))) or {}).get("cost_usd"),
+            "dl_output_tokens": (dl_by_key.get(frozenset(tokens(row["name"]) | tokens(row["creator"]))) or {}).get("output_tokens"),
+            "dl_time_s": (dl_by_key.get(frozenset(tokens(row["name"]) | tokens(row["creator"]))) or {}).get("time_s"),
+            "dl_release_date": (dl_by_key.get(frozenset(tokens(row["name"]) | tokens(row["creator"]))) or {}).get("release_date"),
+            "dl_open_source": (dl_by_key.get(frozenset(tokens(row["name"]) | tokens(row["creator"]))) or {}).get("open_source"),
         }
         out.append(rec)
 
     out.sort(key=lambda r: (-(r["index"] or 0), r["name"]))
     return out
+
+
+def apply_datalearner_fallbacks(models: list[dict]) -> dict[str, int]:
+    """只在 AA/OpenRouter 缺失时用镜像补值；不覆盖任何已有实测。"""
+    counts = {"apt_usd": 0, "output_tokens": 0, "time": 0}
+    for m in models:
+        if m.get("apt_usd") is None and isinstance(m.get("dl_cost_usd"), (int, float)):
+            m["apt_usd"] = m["dl_cost_usd"]
+            m["apt_usd_source"] = "datalearner"
+            counts["apt_usd"] += 1
+        if (m.get("output_tokens_per_task") is None
+                and isinstance(m.get("dl_output_tokens"), (int, float))):
+            m["output_tokens_per_task"] = m["dl_output_tokens"]
+            counts["output_tokens"] += 1
+        if m.get("time_per_task_s") is None and isinstance(m.get("dl_time_s"), (int, float)):
+            m["time_per_task_s"] = m["dl_time_s"]
+            m["time_per_task_source"] = "datalearner"
+            counts["time"] += 1
+    return counts
 
 
 def _series_root(key: str) -> str:
@@ -5137,6 +5204,10 @@ def run(sources: list[str], with_logos: bool, carry_from: dict | None = None) ->
     if n_carry_progress or n_carry_time:
         log(f"沿用行补回同轮旧读数：历史参照 {n_carry_progress} 行 / 任务耗时 {n_carry_time} 行"
              f"（取各自沿用日期那一轮快照，版本不符或当期缺值留空）")
+    dl_filled = apply_datalearner_fallbacks(models)
+    if any(dl_filled.values()):
+        log(f"DataLearner 镜像兜底：成本 {dl_filled['apt_usd']} 行 / "
+            f"输出量 {dl_filled['output_tokens']} 行 / 耗时 {dl_filled['time']} 行")
 
     usage_matched, usage_missing = attach_usage(models, or_models, usage, usage_meta)
     if usage_meta:
@@ -5274,14 +5345,20 @@ def run(sources: list[str], with_logos: bool, carry_from: dict | None = None) ->
     # 副源缺失也必须反映到 data_state：以前只看 AA，于是"AA 正常、OpenRouter/DataLearner 全挂"
     # 这种降级运行被判成完全成功 —— 看板一路亮绿，定时任务也不再重试，而图上那些价其实是旧的。
     # 前端与渲染层对"非 ok"已有统一的标黄处理，这里只多给一个更准的状态名。
-    missing = [s for s in (SRC_OR, SRC_DL, SRC_OR_USAGE, SRC_PROGRESS, SRC_AA_TIMES)
+    missing = [s for s in (SRC_OR, SRC_OR_USAGE, SRC_PROGRESS, SRC_AA_TIMES)
                if s in status and not status[s].get("ok")]
+    optional_missing = [s for s in (SRC_DL,)
+                        if s in status and not status[s].get("ok")]
     SRC_LABEL = {SRC_OR: "OpenRouter 报价", SRC_DL: "DataLearner 镜像", SRC_PROGRESS: "AA Progress",
                  SRC_OR_USAGE: "OpenRouter 周用量", SRC_AA_TIMES: "AA 每任务耗时",
                  SRC_MODELS_DEV: "models.dev 目录"}
     sub_note = ("另有源缺失：" + "、".join(
                     f"{SRC_LABEL.get(s, s)}（{str(status[s].get('err', ''))[:40]}）"
                     for s in missing)) if missing else ""
+    if optional_missing:
+        sub_note = "；".join(filter(None, [sub_note, "可选镜像缺失：" + "、".join(
+            f"{SRC_LABEL.get(s, s)}（{str(status[s].get('err', ''))[:40]}）"
+            for s in optional_missing)]))
     partial = [s for s in (SRC_PROGRESS, SRC_AA_TIMES)
                if status.get(s, {}).get("partial")]
     partial_note = ("部分源为同版部分数据：" + "、".join(
