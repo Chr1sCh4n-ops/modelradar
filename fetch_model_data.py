@@ -3915,7 +3915,7 @@ def carry_forward(models: list, con, or_models: dict, dl_rows: list, cfg: dict,
 
 
 def carry_from_payload(models: list[dict], previous: dict | None,
-                       now: str | None = None) -> int:
+                       now: str | None = None, cfg: dict | None = None) -> int:
     """带回来**公开站上一版**有、本轮榜单已撤掉的行，给悬停历史对照用。
 
     公开站每轮都换一台 runner，本地 SQLite 留不住（cache 与 6 分钟一轮的体量都不合适）。
@@ -3925,7 +3925,8 @@ def carry_from_payload(models: list[dict], previous: dict | None,
     只在上一版是本轮可比的公开数据时接：评测首位大版本必须一致（小版本换版仍接
     影子，沿用行保留自己的 `evaluation_version`），沿用日期超过 CARRY_MAX_DAYS 就丢
     （与 carry_forward 同一条窗口），with fallback 重复档不回（同一 release 重复视图，
-    接回来只是重合点）。
+    接回来只是重合点）。给 `cfg` 时还要求仍在当前关注词表里：不再关注的行不能借
+    上一版发布产物一直续下去（与 carry_forward 走 merge() 同一口径）。
     """
     if not models or not isinstance(previous, dict) or previous.get("data_state") != "ok":
         return 0
@@ -3940,11 +3941,15 @@ def carry_from_payload(models: list[dict], previous: dict | None,
     generated = str(previous.get("generated_at") or "")
     names = {m.get("name") for m in models}
     added = 0
+    kw_inc = (cfg or {}).get("keyword_include") or []
+    kw_exc = (cfg or {}).get("keyword_exclude") or []
     for r in rows:
         if not isinstance(r, dict):
             continue
         name = r.get("name")
         if not isinstance(name, str) or not name or name in names or is_fallback_dup(name):
+            continue
+        if cfg is not None and not want_row(r, kw_inc, kw_exc):
             continue
         if not versions.carry_compatible(r.get("evaluation_version"), version):
             continue
@@ -5125,7 +5130,7 @@ def run(sources: list[str], with_logos: bool, carry_from: dict | None = None) ->
 
     # 被撤下但没被"全面优于"的行沿用回来（判据见 carry_forward）：换版不等于旧模型没价值。
     n_carry = carry_forward(models, con, or_models, dl_rows, cfg, now_str())
-    n_prev = (carry_from_payload(models, carry_from, now_str())
+    n_prev = (carry_from_payload(models, carry_from, now_str(), cfg)
               if not status.get(SRC_AA, {}).get("stale") else 0)
     if n_prev:
         log(f"沿用公开站上一版 {n_prev} 行：上一版有、本轮榜上已撤，同大版本才带回来")

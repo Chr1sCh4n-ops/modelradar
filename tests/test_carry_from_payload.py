@@ -69,6 +69,19 @@ class CarryFromPayload(unittest.TestCase):
         self.assertEqual(F.carry_from_payload(models, previous, NOW), 0)
         self.assertEqual([m["name"] for m in models], ["Acme Sol 5.5 (high)"])
 
+    def test_unwatched_row_is_not_carried(self):
+        """词表已经不再关注的行，不能借上一版公开产物一直续下去。"""
+        models = [_model("Acme Sol 5.5 (high)")]
+        old = _model("Reflect Beam 1.0", series="Reflect Beam 1.0")
+        old["creator"] = "Reflection"
+        previous = _previous([old])
+        cfg = {"keyword_include": ["acme"], "keyword_exclude": []}
+        self.assertEqual(F.carry_from_payload(models, previous, NOW, cfg), 0)
+        self.assertEqual(len(models), 1)
+        self.assertEqual(F.carry_from_payload(
+            models, previous, NOW, {"keyword_include": ["acme", "beam"],
+                                    "keyword_exclude": []}), 1)
+
     def test_unusable_previous_payload_is_ignored(self):
         models = [_model("Acme Sol 5.5 (high)")]
         for previous in (None, {}, _previous([_model("Acme Sol 5.1 (high)")], state="stale"),
