@@ -31,6 +31,16 @@ class BandThreshold(unittest.TestCase):
         self.assertEqual(pairs, [])
 
 
+class PlottedOnly(unittest.TestCase):
+    def test_prepare_drops_unplotted_models(self):
+        raw = [
+            {"name": "Shown", "creator": "Acme", "index": 30, "apt_usd": 1.0, "tok_s": 100},
+            {"name": "Hidden", "creator": "Beta", "index": 31, "apt_usd": None},
+        ]
+        day = W._prepare(raw, "2026-12-15")
+        self.assertEqual([m["name"] for m in day.models], ["Shown"])
+
+
 class LineCover(unittest.TestCase):
     def test_interior_expired_survives_while_worse_valid(self):
         today = date(2026, 12, 9)

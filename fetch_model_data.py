@@ -2538,9 +2538,12 @@ def resolve_watchlist(aa_rows: list[dict], base_n: int = WATCHLIST_TOP_N,
 
     两者必须走同一个函数，否则"抓取按 50 派生、刷新按扩边派生"会产出两套词表，
     差异没人解释得清（这正是原先 top_n 单点来源那条判据要守的东西）。
+    只看图上真会出现的点（有分且有每任务成本）：未上图的模型既不该，
+    也不能把名次线抬到它自己的名次、把别的族带进词表。
     """
-    boundary = watchlist_boundary(aa_rows, base_n, history_words)
-    return {**boundary, "derived": derive_watchlist(aa_rows, boundary["effective_top_n"])}
+    board = plotted_models(aa_rows)
+    boundary = watchlist_boundary(board, base_n, history_words)
+    return {**boundary, "derived": derive_watchlist(board, boundary["effective_top_n"])}
 
 
 def refresh_watchlist(aa_rows: list[dict], top_n: int = WATCHLIST_TOP_N) -> dict:

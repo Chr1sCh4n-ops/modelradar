@@ -1270,7 +1270,8 @@ class TestWatchlistGrow(unittest.TestCase):
                       "keyword_include_pinned": []}, ensure_ascii=False, indent=2) + "\n"
 
     def _rows(self, pairs=None):
-        return [row(n, creator=c) for n, c in (pairs or self.ROWS)]
+        return [row(n, creator=c, index=100 - i, apt_usd=1.0)
+                for i, (n, c) in enumerate(pairs or self.ROWS)]
 
     def _cfg(self, td, include, **extra):
         cfg = Path(td) / "cfg.json"
@@ -1550,6 +1551,22 @@ class TestWatchlistBoundary(unittest.TestCase):
         self.assertEqual((meta["base_n"], meta["top_n"]), (50, 54))
         self.assertEqual(meta["expanded_by"], ["Acme"])
         self.assertEqual(meta["vendors"]["Acme"]["best_rank"], 54)
+
+    def test_未上图的模型不参与扩边与派生(self):
+        """缺每任务成本的模型不在图上，不该靠自己的名次把别的族带进词表。"""
+        pairs = [(f"M{i}", "V", 200 - i) for i in range(50)]
+        pairs += [("Late One", "Late", 28), ("Acme High", "Acme", 26)]
+        rows = self._rows(pairs)
+        for r in rows:
+            r["apt_usd"] = 1.0
+        for r in rows:
+            if r["creator"] == "Late":
+                r["apt_usd"] = None
+        r = F.resolve_watchlist(rows, 50, {"late", "acme"})
+        self.assertEqual(r["effective_top_n"], 51, "未上图的 Late 不该把线抬到 52")
+        self.assertEqual(r["expanded_by"], ["Acme"])
+        self.assertNotIn("late", r["derived"], "未上图的模型不该被派生成关键词")
+        self.assertIn("acme", r["derived"])
 
     def test_刷新与增量走同一个派生入口(self):
         """两条路各算一次边界就会产出两套词表，差异没人解释得清。"""
@@ -4570,8 +4587,10 @@ class TestConfigSplit(unittest.TestCase):
         return lp, sp
 
     def _rows(self):
-        return [row("Lumo Air", creator="Acme"), row("Lumo Gale", creator="Acme"),
-                row("Piko Arc", creator="Gamma"), row("Piko Rim", creator="Gamma")]
+        return [row("Lumo Air", creator="Acme", index=30, apt_usd=1.0),
+                row("Lumo Gale", creator="Acme", index=29, apt_usd=1.0),
+                row("Piko Arc", creator="Gamma", index=28, apt_usd=1.0),
+                row("Piko Rim", creator="Gamma", index=27, apt_usd=1.0)]
 
     def test_真身在状态目录而种子在代码树(self):
         import mr_paths

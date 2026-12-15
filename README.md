@@ -324,7 +324,7 @@ build 会自己探测解释器（判据是"版本 ≥ 3.9 且真能起解释器"
 | 查为什么没刷新 | ⋯ → 打开日志目录，看 `script.log`（脚本输出）+ `launch.log`（组件行为） |
 | 重画图表不联网 | 点 ⟳ 重新生成，或 `bash .../bin/regenerate.sh` |
 | 关注名单跟上模型发布 | 每次抓取自带增量：AA 榜单里有当前词表一条都不命中的家族，就把派生出的新词并进 `keyword_include`（**只加不减**，日志写「词表增量：新增 N 个派生词 …」；没有新增就不碰文件）。攒下来的词表落在 `~/Library/Application Support/ModelRadar/config/watchlist.json`，**不写仓库**（10-20 改的：以前每来一个新家族就把 git 工作树弄脏一次） |
-| 整表重算 / 删掉不再盯的家族 | `.venv/bin/python fetch_model_data.py --refresh-watchlist`（按 AA 前 50 名重算并**替换**词表，打印增减与影响行数后退出；`--watchlist-top N` 改名次线。历史关注厂商掉出 N 名后按它当前最高名次扩边，所以整表重算不会静默剔除它们。抓取只做增量，删词只有这条路） |
+| 整表重算 / 删掉不再盯的家族 | `.venv/bin/python fetch_model_data.py --refresh-watchlist`（按 AA 前 50 名重算并**替换**词表，打印增减与影响行数后退出；`--watchlist-top N` 改名次线。历史关注厂商掉出 N 名后按它当前最高名次扩边，所以整表重算不会静默剔除它们；扩边与派生只认图上有点的模型（有智能指数且有每任务成本），缺成本未上图的行不参与。抓取只做增量，删词只有这条路） |
 | 长期盯一个掉榜模型 / 纠正某家配色 | 写**仓库里**那份 `config/watchlist.json` 的 `keyword_include_pinned` / `keyword_exclude` / `vendor_brand_color_override`：这三段每次读取都从种子并进来（`load_config`），下一轮抓取就生效，不用去动状态目录 |
 | 验证脚本调度没回归 | `swift widget/verify_button_fix.swift`（4 项：不死锁/确定性超时/整组击杀无孤儿/失败留证） |
 | 验证渲染没坏 | `ModelRadar --selfcheck /tmp/x.png` 后看那张图 |
@@ -640,7 +640,8 @@ shell 字符串（模型名来自远端页面，拼 shell 就是命令注入的�
   命名主体占比 ≥50%）+ 贪心覆盖前 50 名，实测 16 个词覆盖 77 行，与手写 21 词同一批行，
   且不需要任何停用词黑名单；名次线不是死的 50 —— 历史关注厂商掉出后按它**当前最高名次**
   扩边（`watchlist_boundary`），否则"只加不减"的词表与"只看前 50"的派生互相矛盾，
-  整表重算会把掉到 54 名的老厂商静默剔除；`vendor_colors.derive()` 先取 logo SVG 里的真实 fill，
+  整表重算会把掉到 54 名的老厂商静默剔除；扩边与派生只对图上有点（有智能指数且有
+  每任务成本）的模型算，缺成本未上图的行不参与；`vendor_colors.derive()` 先取 logo SVG 里的真实 fill，
   同色相族内按 CIELAB ΔE<16 判撞脸并沿明度分档（挪动家数最少者优先），完全没信号的
   才按厂商名生成色相。实测 11 家 11 色、最近的一对 ΔE=17.4、灰兜底 0 家。
   踩过的两个坑：① 判据最初用"色相差+明度差+饱和度差"三阈值，把 Google #4285F4 与

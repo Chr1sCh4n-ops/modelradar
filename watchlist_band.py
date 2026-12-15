@@ -69,7 +69,7 @@ def load_days(db_path=mr_paths.DB_PATH) -> list[tuple[str, list[dict]]]:
 
 
 def _prepare(raw: list[dict], label: str) -> Day:
-    models = [dict(m) for m in raw]
+    models = [dict(m) for m in F.plotted_models(raw)]
     F.annotate_efficiency(models)
     ranks = F.competition_ranks(models)
     return Day(
@@ -305,7 +305,7 @@ def current_seed(days: list[tuple[str, list[dict]]]) -> dict[str, date]:
     first: dict[str, date] = {}
     for label, raw in days:
         d = date.fromisoformat(label)
-        for row in raw:
+        for row in F.plotted_models(raw):
             creator = row.get("creator") or ""
             if creator and creator not in first and F.want_row(row, words, []):
                 first[creator] = d
@@ -315,7 +315,7 @@ def current_seed(days: list[tuple[str, list[dict]]]) -> dict[str, date]:
 def _latest_models() -> list[dict]:
     text = mr_paths.LATEST_JS.read_text(encoding="utf-8")
     payload = json.loads(text.split("=", 1)[1].strip().rstrip(";"))
-    return payload.get("models") or []
+    return F.plotted_models(payload.get("models") or [])
 
 
 def latest_report(rep: Replay, seed: dict[str, date] | None = None,
