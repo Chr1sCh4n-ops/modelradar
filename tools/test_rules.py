@@ -937,6 +937,21 @@ class TestScatterFrontier(unittest.TestCase):
         self.assertLess(R.tier_rank("minimal"), R.tier_rank("low"))
         self.assertEqual(R.tier_rank("default"), 99)
 
+    def test_extra_tiers_from_payload_order_new_levels(self):
+        """载荷 effort_levels 里固定梯子外的新档位按声明序接在固定档后面：
+        这是"厂商新加档位自动接上"的那条线 —— 目录声明了顺序，渲染就照它排。"""
+        extra = R.extra_tiers({"effort_levels": list(F.KNOWN_EFFORT_LADDER)
+                               + ["ultra", "nano"]})
+        self.assertEqual(extra, {"ultra": 7, "nano": 8})
+        with unittest.mock.patch.object(R, "_EXTRA_TIERS", extra):
+            self.assertEqual(R.tier_rank("max"), 6)
+            self.assertLess(R.tier_rank("ultra"), R.tier_rank("nano"),
+                            "声明序决定新档位相互顺序")
+            self.assertLess(R.tier_rank("nano"), R.tier_rank("完全陌生"),
+                            "目录没提的名字仍在未知名之后")
+        self.assertEqual(R.tier_rank("ultra"), 99, "不装表时未知档位放最后")
+        self.assertEqual(R.extra_tiers({}), {})
+
     def test_frontier_note_marks_only_highest_frontier_tier_per_release(self):
         models = [row(f"{series} ({tier})", series=series, series_key=series, tier=tier,
                       index=score, apt_usd=cost, tok_s=90)
@@ -4273,6 +4288,14 @@ class TestMergeFamily(unittest.TestCase):
         """'(0902)' 这类日期/版本按 split_series 的口径留在族名里，与档位不同。"""
         mv = [self._m("Qwen3.8 Max (0902)", 20.0), self._m("Qwen3.8 Max (0815)", 18.0)]
         self.assertEqual(len(F.merged_move_lines(mv)), 2)
+
+    def test_minimal是档位不是族名(self):
+        """'(minimal)' 归档位（Google 给 Gemini 加的最小推理档）：同一族的档才能并成一条、
+        能力线才连得上；挡在词表外它就裂成独立族，图上永远是一条孤点。"""
+        self.assertEqual(F.split_series("Gemini Helium (minimal)"), ("Gemini Helium", "minimal"))
+        mv = [self._m("Gemini Helium (minimal)", 10.0), self._m("Gemini Helium (low)", 26.2)]
+        self.assertEqual(len(F.merged_move_lines(mv)), 1,
+                         "同族同向跨 minimal/low 要并成一条")
 
     def test_不同字段不并(self):
         mv = [self._m("A One", 20.0), self._m("A One", 12.0, field="apt_usd",

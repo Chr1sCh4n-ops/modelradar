@@ -165,7 +165,7 @@ ENV_FILE="$HOME/Library/Application Support/ModelRadar/runtime.env"
 cd "$MR_REPO" || exit 1
 SCHED=""
 [ "${1:-}" = "scheduled" ] && SCHED="--scheduled"
-"$MR_PYTHON" fetch_model_data.py --sources aa,aa_progress,aa_times,openrouter,openrouter_usage,datalearner $SCHED
+"$MR_PYTHON" fetch_model_data.py --sources aa,aa_progress,aa_times,openrouter,models_dev,openrouter_usage,datalearner $SCHED
 rc=$?
 "$MR_PYTHON" "$MR_REPO/render_scatter_svg.py" -o "$MR_DATA/chart.html"
 exit $rc

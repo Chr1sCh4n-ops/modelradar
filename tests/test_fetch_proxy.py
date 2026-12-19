@@ -138,6 +138,30 @@ class ModelsDev(unittest.TestCase):
         self.assertEqual(models["vendor/model"]["ctx"], 64000)
         self.assertEqual(models["vendor/model"]["in_per_1m_usd"], 2.0)
 
+    def test_effort_vocab_collects_declared_levels_in_order(self):
+        """目录声明的档位顺序是"新档位自动接上"的入口：并集取首次出现序，坏载荷给空表。"""
+        payload = {
+            "google": {"models": {
+                "google/a": {"id": "google/a", "reasoning_options": [
+                    {"type": "effort", "values": ["minimal", "low", "high"]}]},
+                "google/b": {"id": "google/b", "reasoning_options": [
+                    {"type": "effort", "values": ["low", "ultra"]}]},
+            }},
+            "openai": {"models": {
+                "openai/c": {"id": "openai/c", "reasoning_options": [
+                    {"type": "thinking", "values": ["ignore-me"]}]},
+            }},
+        }
+        raw = __import__("json").dumps(payload).encode()
+        self.assertEqual(F.effort_vocab(raw), ["minimal", "low", "high", "ultra"])
+        levels = F.effort_levels(F.effort_vocab(raw))
+        self.assertEqual(levels[:len(F.KNOWN_EFFORT_LADDER)], list(F.KNOWN_EFFORT_LADDER),
+                         "固定梯子在前")
+        self.assertEqual(levels[len(F.KNOWN_EFFORT_LADDER):], ["ultra"],
+                         "目录新档位按声明序接在后面")
+        self.assertEqual(F.effort_vocab(b"not json"), [])
+        self.assertEqual(F.effort_vocab(b'{"p": 1}'), [])
+
     def test_merge_uses_catalog_only_for_missing_openrouter_values(self):
         aa = [{"name": "Vendor Model", "aa_slug": "vendor", "creator": "Vendor",
                "ctx": "", "index": 50, "evaluation_version": "v1",

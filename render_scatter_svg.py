@@ -81,6 +81,9 @@ LEGEND_CELL_PAD = 12        # 一格留给下一格圆点的气口
 LEGEND_LABEL = "Pareto 前沿"    # 右上角那条标注：第一行图例要给它的 y 带让位
 LEGEND_HEIGHT_FRACTION = 0.4    # 图例最多占绘图区高度的四成，超出的厂商才退回 "+N 家"
 LEGEND_TEXT_HALF = 8    # 一行文字的视觉半高：11px 字的基线上下各约这么多像素
+# 浮层明细条数上限：只在有跨族概览的轮次生效（payload.move_summary 非空）。
+# 概览已经给了"整体涨了多少"，明细列到这个数就收进一句尾巴；全量在看板变动表。
+MOVE_TIP_MAX_LINES = 12
 LEGEND_GAP = 6          # 气泡边缘到图例右界的硬气口
 
 
@@ -702,11 +705,36 @@ def tier_of(p: dict) -> str:
     return p.get("t") or p["n"]
 
 
-def tier_rank(tier: str) -> int:
-    """固定推理投入顺序，忽略 with fallback 后缀；未知档位放最后。"""
+_EXTRA_TIERS: dict = {}     # load_points 从载荷 effort_levels 装填；空表 = 一切按固定梯子
+
+
+def tier_rank(tier: str, extra: dict | None = None) -> int:
+    """固定推理投入顺序，忽略 with fallback 后缀；未知档位放最后。
+
+    载荷 `effort_levels` 里固定梯子之外的档位（`_EXTRA_TIERS`，7 起按声明序）排在
+    固定档之后、未知名之前：厂商新加档位（如 minimal）目录里声明了顺序，这里就按它排，
+    不用改代码。`extra` 参数留给测试显式传入，生产路径走 load_points 装好的那张表。
+    """
     base = str(tier or "").lower().split(" with fallback")[0].strip()
-    return {"non-reasoning": 0, "none": 0, "minimal": 1, "min": 1,
-            "low": 2, "medium": 3, "high": 4, "xhigh": 5, "max": 6}.get(base, 99)
+    static = {"non-reasoning": 0, "none": 0, "minimal": 1, "min": 1,
+              "low": 2, "medium": 3, "high": 4, "xhigh": 5, "max": 6}
+    if base in static:
+        return static[base]
+    table = extra if extra is not None else _EXTRA_TIERS
+    if base in table:
+        return table[base]
+    return 99
+
+
+def extra_tiers(D: dict) -> dict:
+    """载荷 effort_levels 里固定梯子外的档位 → 排序号（7 起按声明序）。
+
+    只信列表里真实存在的新名字：目录没给（旧载荷/源缺位）时返回空表，
+    一切按固定梯子走，行为与没有这个字段时完全一致。
+    """
+    levels = [str(v).lower() for v in (D.get("effort_levels") or []) if isinstance(v, str)]
+    static = {"non-reasoning", "none", "minimal", "min", "low", "medium", "high", "xhigh", "max"}
+    return {v: 7 + i for i, v in enumerate(v for v in levels if v not in static)}
 
 
 def progress_num(p: dict):
@@ -1441,6 +1469,8 @@ def load_points() -> tuple[list[dict], list[dict], list[str]]:
         sys.exit(f"{LATEST} 里缺 on_frontier/cap_band 字段：先跑 fetch_model_data.py 再渲染")
     if ms and not D.get("legend"):
         sys.exit(f"{LATEST} 里缺 legend 列表：先跑 fetch_model_data.py 再渲染")
+    global _EXTRA_TIERS
+    _EXTRA_TIERS = extra_tiers(D)       # 新档位排序表：本轮载荷装一次，全程只用这张
     order = [r["creator"] for r in D.get("legend") or []]
     # 规模上限要把推估值与参照带上界算进去：否则一个同族插值出来的高值会把真实点全压扁。
     tmax = max([(m.get("tok_s") or 0) for m in ms]

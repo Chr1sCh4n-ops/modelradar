@@ -254,7 +254,7 @@ UA = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML,
 # 注意：绝不能放 'pro' / 'max' / 'mini'，否则 "MiMo-V2.6-Pro" 和 "MiMo-V2.6-Pro-Ultraspeed"
 # 会折叠成同一个 token 集，精确匹配就永远分不出哪个才是正主。
 EFFORT_TOKENS = {
-    "high", "medium", "low", "xhigh", "batch", "free", "latest",
+    "high", "medium", "low", "xhigh", "minimal", "batch", "free", "latest",
     "ultraspeed", "ultra", "speed", "preview", "beta", "exp",
 }
 
@@ -1946,6 +1946,51 @@ def enrich_openrouter(or_models: dict, catalog: dict[str, dict]) -> int:
             info["ctx"] = reference["ctx"]
         matched += 1
     return matched
+
+
+# 渲染层认识的固定档位（与 tier_rank 同表）： discovering 超出它的档位才需要下发新序。
+KNOWN_EFFORT_LADDER = ("non-reasoning", "none", "minimal", "min",
+                       "low", "medium", "high", "xhigh", "max")
+
+
+def effort_vocab(payload: bytes) -> list[str]:
+    """从 models.dev 目录收集各模型声明档位的机器可读顺序（reasoning_options）。
+
+    这是"新档位自动接上"的入口：Google 加 minimal、明天谁加别的名字，目录里都有
+    `reasoning_options: [{type: effort, values: [...]}]`。顺序取各家声明里值的出现序
+    （跨模型取并集、首次出现序），渲染层把不认识的档位按它接在固定梯子后面。
+    解析失败返回空表 —— 参考源坏掉不该挡主数据。
+    """
+    try:
+        providers = json.loads(payload)
+    except (json.JSONDecodeError, TypeError):
+        return []
+    if not isinstance(providers, dict):
+        return []
+    seen: dict[str, None] = {}
+    for provider in providers.values():
+        if not isinstance(provider, dict):
+            continue
+        for model in (provider.get("models") or {}).values():
+            if not isinstance(model, dict):
+                continue
+            for opt in model.get("reasoning_options") or []:
+                if (isinstance(opt, dict) and opt.get("type") == "effort"
+                        and isinstance(opt.get("values"), list)):
+                    for v in opt["values"]:
+                        if isinstance(v, str) and v.strip():
+                            seen.setdefault(v.strip().lower(), None)
+    return list(seen)
+
+
+def effort_levels(discovered: list[str]) -> list[str]:
+    """合成下发顺序：固定梯子在前，目录新档位按声明序接在后面。
+
+    渲染层对固定梯子内的档位用自己的表，这个列表只给"梯子外的名字"定序 ——
+    它因此必须是确定的：同一份目录产出同一个顺序，两次抓取不抖。
+    """
+    extras = [v for v in discovered if v not in set(KNOWN_EFFORT_LADDER)]
+    return list(KNOWN_EFFORT_LADDER) + extras
 
 
 def parse_openrouter_usage(payload: bytes) -> tuple[dict[str, dict], dict]:
@@ -4823,6 +4868,7 @@ def run(sources: list[str], with_logos: bool, carry_from: dict | None = None) ->
     aa_rows: list[dict] = []
     or_models: dict[str, dict] = {}
     models_dev: dict[str, dict] = {}
+    discovered: list[str] = []      # models.dev 声明的档位顺序（源缺位时为空表）
     dl_rows: list[dict] = []
     usage: dict[str, dict] = {}
     usage_meta: dict = {}
@@ -5047,7 +5093,9 @@ def run(sources: list[str], with_logos: bool, carry_from: dict | None = None) ->
         log("开始抓取 models.dev 目录")
         try:
             with network_budget(SOURCE_NETWORK_BUDGET):
-                models_dev = parse_models_dev(fetch(SOURCES[SRC_MODELS_DEV]))
+                models_dev_raw = fetch(SOURCES[SRC_MODELS_DEV])
+                models_dev = parse_models_dev(models_dev_raw)
+                discovered = effort_vocab(models_dev_raw)
             matched = enrich_openrouter(or_models, models_dev)
             status[SRC_MODELS_DEV] = {
                 "ok": True, "n": len(models_dev), "matched": matched,
@@ -5055,7 +5103,8 @@ def run(sources: list[str], with_logos: bool, carry_from: dict | None = None) ->
             }
             save_snapshot(con, SRC_MODELS_DEV, len(models_dev), True, None,
                           list(models_dev.values())[:5000])
-            log(f"models.dev OK：{len(models_dev)} 个模型，匹配 OpenRouter {matched} 个")
+            log(f"models.dev OK：{len(models_dev)} 个模型，匹配 OpenRouter {matched} 个"
+                + (f"；档位表 {len(discovered)} 级" if discovered else ""))
         except Exception as exc:
             status[SRC_MODELS_DEV] = {
                 "ok": False, "err": str(exc), "ts": now_str(),
@@ -5104,7 +5153,7 @@ def run(sources: list[str], with_logos: bool, carry_from: dict | None = None) ->
         published["data_state"] = "stale"
         published["data_note"] = (f"本次 AA 抓取失败，保留 {published.get('generated_at', '未知时间')} 的页面；"
                                   + str(status[SRC_AA].get("err", ""))[:200])
-        for key in ("changes", "moves", "series_gaps", "move_lines"):
+        for key in ("changes", "moves", "series_gaps", "move_lines", "move_summary"):
             published[key] = []
         published["version_change"] = {}
         published["alert"] = alert_policy(published)
