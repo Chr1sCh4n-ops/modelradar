@@ -2084,11 +2084,22 @@ def foot_tip(D: dict, metric: str | None = None) -> str:
             tail += f"（另 {n_src - len(rows)} 条上面已列）"
         return [head + tail] + [f"· {t}" for t in rows]
 
+    # 跨族总括先行：变动多的一轮（换版/集体调价）一行族一条要滚很久，概览一句话先给结论。
+    # 旧载荷没有这个字段时照旧只列明细，不硬造一句空的。
+    overview = [str(x) for x in (D.get("move_summary") or []) if x]
+    if overview:
+        lines.append("本轮概览：" + "；".join(overview))
+
     # 达门槛的变动逐条列全，不写"…等 N 项"：那种截断只属于通知横幅（系统有长度限制）。
-    # 故障类结论（源缺失 / 没跑）仍走 alert.text，不套列表。
+    # 例外是有概览的轮次：明细在此只是"哪几族动了"，列到 MOVE_TIP_MAX_LINES 条后收进
+    # 一句尾巴 —— 64 条全列会把概览顶出首屏，全量仍在看板变动表。
     raw = [str(m.get("text")) for m in (D.get("moves") or [])
            if isinstance(m, dict) and m.get("text")]
     mlines = [str(x) for x in (D.get("move_lines") or raw) if x]
+    tip_truncated = False
+    if overview and len(mlines) > MOVE_TIP_MAX_LINES:
+        mlines = mlines[:MOVE_TIP_MAX_LINES]
+        tip_truncated = True
     litems = [str(x) for x in (last.get("lines") or last.get("items") or []) if x]
     shown: list[str] = []
 
@@ -2107,8 +2118,14 @@ def foot_tip(D: dict, metric: str | None = None) -> str:
         lines.extend(block(head, fresh, n_raw, len(rows)))
 
     if kind == "moved" and steps == 0 and mlines:
-        emit(f"本轮达门槛的变动 {len(raw)} 项（对比 {last.get('base') or '上一轮'}）",
-             mlines, len(raw))
+        if tip_truncated:
+            # 截断轮次不给计数尾巴（"合并后 N 条/另 X 条已列"都对不上显示行数）：
+            # 尾巴行自己说明少了一截，全量在看板变动表。
+            emit(f"本轮达门槛的变动 {len(raw)} 项（对比 {last.get('base') or '上一轮'}）",
+                 mlines + [f"…另 {len(raw) - len(mlines)} 条见看板变动表"], None)
+        else:
+            emit(f"本轮达门槛的变动 {len(raw)} 项（对比 {last.get('base') or '上一轮'}）",
+                 mlines, len(raw))
     elif kind == "moved-cumulative" and have_cum:
         emit(f"累计达门槛的 {cum.get('n', len(clines))} 项（相对 {cum.get('at')}，往前第 {csteps} 轮）",
              clines, cum.get("n"))

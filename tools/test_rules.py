@@ -4288,6 +4288,56 @@ class TestMergeFamily(unittest.TestCase):
         self.assertEqual(txt.count("GPT-6 Astra"), 1, "同一族在横幅里也只该出现一次")
 
 
+class TestMoveSummary(unittest.TestCase):
+    """跨族总括：变动多的轮次（换版/集体调价）先给一句话，族数+方向+区间+中位。
+
+    门槛起步就要 ≥3 族：一两族时明细本来就短，总括只是把同一句话说两遍。
+    """
+
+    def _m(self, name, amount, field="time_per_task_s", label="任务耗时(估)", unit="%"):
+        return {"name": name, "field": field, "label": label, "unit": unit,
+                "amount": amount, "text": f"{name} {label} {amount:+.0f}{unit}"}
+
+    def test_多族同向并成一句(self):
+        mv = [self._m(f"{fam} ({t})", a) for fam, tiers in
+              [("GPT-6 Luna", [62, 35]), ("Claude Haiku 5.5", [50, 43]),
+               ("Gemini 4 Neon", [40, 28]), ("Qwen4 35B", [37, 29])]
+              for t, a in zip(["max", "low"], tiers)]
+        got = F.move_summary(mv)
+        self.assertEqual(len(got), 1, got)
+        self.assertIn("任务耗时(估)", got[0])
+        self.assertIn("4 族", got[0], got[0])
+        self.assertIn("中位", got[0])
+
+    def test_有涨有跌分开说(self):
+        mv = ([self._m(f"{f} (max)", a) for f, a in
+               [("GPT-6 Luna", 30), ("Claude Haiku 5.5", 22), ("Gemini 4 Neon", 40)]]
+              + [self._m(f"{f} (max)", a) for f, a in
+                 [("Qwen4 35B", -35), ("Ling 3.2 Flash", -21), ("Step 5", -28)]])
+        got = F.move_summary(mv)
+        self.assertEqual(len(got), 1, got)
+        self.assertIn("有涨有跌", got[0])
+        self.assertIn("跌", got[0])
+
+    def test_族数不足不输出_index不进总括(self):
+        mv = [self._m("A (max)", 30), self._m("B (max)", 25)]
+        self.assertEqual(F.move_summary(mv), [])
+        mv_index = [{"name": f"{f} (max)", "field": "index", "label": "智能指数",
+                     "unit": "分", "amount": a, "text": "x"}
+                    for f, a in [("A", 3), ("B", 2), ("C", 1)]]
+        self.assertEqual(F.move_summary(mv_index), [], "index 是分不是百分比，不进总括")
+
+    def test_横幅总括先行(self):
+        mv = [self._m(f"{fam} ({t})", a) for fam, tiers in
+              [("GPT-6 Luna", [62, 35]), ("Claude Haiku 5.5", [50, 43]),
+               ("Gemini 4 Neon", [40, 28]), ("Qwen4 35B", [37, 29])]
+              for t, a in zip(["max", "low"], tiers)]
+        txt = F.moves_text(mv)
+        self.assertIn("一致上涨", txt, f"总括要在横幅里：{txt}")
+        self.assertLess(txt.index("一致上涨"), txt.index("GPT-6 Luna"),
+                        "总括应排在明细之前")
+
+
 class TestFamilyRollup(unittest.TestCase):
     """整族视角的汇总：把**没到门槛的档**也收进来（用户 10-15 提的要求）。
 

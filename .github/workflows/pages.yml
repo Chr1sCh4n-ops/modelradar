@@ -32,11 +32,26 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
+      # 抓取支撑目录（词表真身 / diff 基线库 / .last_alert.json）跨轮续存：
+      # runner 每次都是空的，没有这一步，"上一轮对比基线"永远缺失 → 变动恒为 0、
+      # 词表状态机每轮重置、提示浮层永远空（实测公开站三件事一起哑掉的根因）。
+      # key 按运行号前滚，restore-keys 回落到最近一轮：正常路径增量续命，
+      # 缓存被清时损失的是历史轮距，下一轮自动重建基线。
+      - name: Restore crawl state
+        uses: actions/cache@v4
+        with:
+          path: .state
+          key: modelradar-state-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            modelradar-state-
+
       - name: Install Python dependencies
         run: |
           python3 -m venv .venv
           .venv/bin/python -m pip install --quiet --upgrade pip
           .venv/bin/python -m pip install --quiet -r requirements.txt
+          # 裁 logo 内边距的可选依赖：缺了图标带死边、取色照常，但每轮报一条告警
+          .venv/bin/python -m pip install --quiet svgelements
 
       - name: Test history and chart rendering
         run: .venv/bin/python -B -m unittest discover -s tests
@@ -65,6 +80,13 @@ jobs:
           cp data/chart.html public/data/chart.html
           cp data/latest.js public/data/latest.js
           cp "$MODELRADAR_DATA_DIR/latest.json" public/data/latest.json
+          # 载荷里的 logo_local 指向 data/logos/…：缺了站点上所有图标 404，
+          # 只能靠 onerror 兜底字母。当轮现抓与仓库资产两边都可能有，合并拷贝。
+          if [ -d "$MODELRADAR_DATA_DIR/logos" ]; then
+            cp -R "$MODELRADAR_DATA_DIR/logos" public/data/logos
+          elif [ -d data/logos ]; then
+            cp -R data/logos public/data/logos
+          fi
 
       - name: Configure Pages
         uses: actions/configure-pages@v5

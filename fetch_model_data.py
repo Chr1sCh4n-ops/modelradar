@@ -4080,17 +4080,85 @@ def merged_move_lines(moves: list[dict], changes: list[dict] | None = None) -> l
     return out
 
 
+def move_summary(moves: list[dict]) -> list[str]:
+    """跨族总括：同字段的所有达门槛变动并成一句话，给族数、方向、幅度区间与中位。
+
+    变动多的一轮（换版/集体调价实测 64 条）一行族说一件事，读者要的不是 64 件事，
+    是"整体涨了多少"。字段顺序按最大幅度降序；族内各档幅度取中位数当族的代表值。
+    同字段涨跌方向都出现时分开说，不硬凑一个区间 —— 与 merged_move_lines 的
+    "全部同向才并"同一立场。只有一两个族时不输出：那种轮次明细本来就短，总括是重复。
+    """
+    by_field: dict[str, list[float]] = {}
+    labels: dict[str, str] = {}
+    units: dict[str, str] = {}
+    for m in moves or []:
+        field = str(m.get("field") or "")
+        amt = m.get("amount")
+        if field not in MOVE_UNIT_FIELDS or not isinstance(amt, (int, float)):
+            continue
+        by_field.setdefault(field, []).append(float(amt))
+        labels.setdefault(field, str(m.get("label") or field))
+        units.setdefault(field, str(m.get("unit") or ""))
+    out: list[str] = []
+    for field, amts in sorted(by_field.items(),
+                              key=lambda kv: -max(abs(a) for a in kv[1])):
+        fams = _family_reps(moves, field)          # 族代表值 = 族内档位中位数
+        if len(fams) < 3:
+            continue
+        ups = sorted(a for a in fams if a > 0)
+        downs = sorted(a for a in fams if a < 0)
+        label, unit = labels[field], units[field]
+        def _part(vals: list[float]) -> str:
+            mid = vals[len(vals) // 2] if len(vals) % 2 \
+                else (vals[len(vals) // 2 - 1] + vals[len(vals) // 2]) / 2
+            return (f"{len(vals)} 族 {vals[0]:+.1f}~{vals[-1]:+.1f}{unit}"
+                    f"（中位 {mid:+.1f}{unit}）")
+        if ups and downs:
+            out.append(f"{label} {len(fams)} 族有涨有跌：涨 {_part(ups)}、跌 {_part(downs)}")
+        else:
+            vals = ups or downs
+            out.append(f"{label} 一致{('上涨' if ups else '下跌')}，{_part(vals)}")
+    return out
+
+
+# 参与总括的字段（与 notable_moves 的同一套口径）：index 是"分"不参与百分比措辞，
+# 混进一条总括里只会让句子读不通，明细里照旧逐族列。
+MOVE_UNIT_FIELDS = ("apt_usd", "tok_s", "time_per_task_s")
+
+
+def _family_reps(moves: list[dict], field: str) -> list[float]:
+    """一个字段下每个族的代表幅度 = 族内各档中位数。"""
+    fam_amts: dict[str, list[float]] = {}
+    for m in moves or []:
+        if str(m.get("field") or "") != field:
+            continue
+        amt = m.get("amount")
+        if not isinstance(amt, (int, float)):
+            continue
+        fam, _tier = split_series(str(m.get("name") or ""))
+        fam_amts.setdefault(fam, []).append(float(amt))
+    out = []
+    for amts in fam_amts.values():
+        srt = sorted(amts)
+        out.append(srt[len(srt) // 2] if len(srt) % 2
+                   else (srt[len(srt) // 2 - 1] + srt[len(srt) // 2]) / 2)
+    return sorted(out)
+
+
 def moves_text(moves: list[dict], when: str = "这轮") -> str:
-    """达门槛变动的正文：列前 3 项、截 200 字。
+    """达门槛变动的正文：总括先行、明细列前 2 项，截 200 字。
 
     通知与"往前翻最近一次变动"共用这一份，免得同一条变动在横幅里一个说法、悬停里另一个说法；
     只有"这轮/那轮"这个指代跟着走位变 —— 翻出来的那轮不是本轮。
     """
     # 横幅**不**带整族尾巴：它只有 200 字，尾巴是给浮层看明细用的（那里不截断）
     lines = merged_move_lines(moves)
-    shown = lines if len(lines) <= 3 else lines[:3] + [f"…等另 {len(lines) - 3} 条"]
+    head = "；".join(move_summary(moves))
+    keep = 2 if head else 3      # 总括占了字数，明细让一格；安静轮次没有总括，明细照旧 3 条
+    detail = lines if len(lines) <= keep else lines[:keep] + [f"…等另 {len(lines) - keep} 条"]
+    body = "；".join([head] + detail if head else detail)
     return (MOVE_ALERT_TEXT.replace("{when}", when).replace("{n}", str(len(moves)))
-            .replace("{list}", "；".join(shown))[:200])
+            .replace("{list}", body)[:200])
 
 
 def notable_moves(changes: list[dict], metric: str | None = None) -> list[dict]:
@@ -5466,6 +5534,9 @@ def run(sources: list[str], with_logos: bool, carry_from: dict | None = None) ->
         # 取色来源（svg/curated/generated/override[/+split/+collision]）一并给出：
         # 看板与回归判据要能区分"这就是它家品牌色"和"没信号、按名生成的"。
         "brand_color_source": cfg.get("vendor_brand_color_source", {}),
+        # 推理档位表：固定梯子 + models.dev 声明的新档位（给渲染层定序，"新档位自动接上"）。
+        # 目录缺位时只下发固定梯子，渲染层行为与旧载荷完全一致。
+        "effort_levels": effort_levels(discovered),
         # 看板拿这几个字段决定要不要显示「数据陈旧 / 无数据」的提示。
         # 判据在 Python 端算好，前端只消费——避免同一套判断在两边各写一遍还不一致。
         "data_state": ("stale" if aa_status.get("stale")
@@ -5496,6 +5567,7 @@ def run(sources: list[str], with_logos: bool, carry_from: dict | None = None) ->
     payload["diff_ts"] = diff_ts
     payload["cumulative"] = cumulative
     payload["move_lines"] = merged_move_lines(moves, changes)   # 浮层列合并后的，一档一行会淹没重点
+    payload["move_summary"] = move_summary(moves)   # 跨族总括：变动多的轮次先给一句话结论
     payload["content_hash"] = content_fingerprint(models)   # 内容指纹：同内容重抓不重复弹通知
     # 通知策略在 Python 侧算完，组件只消费同一个结论（见 alert_policy 上方注释）。
     payload["alert"] = alert_policy(payload)
