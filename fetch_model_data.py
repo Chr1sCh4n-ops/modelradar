@@ -2595,7 +2595,11 @@ def grow_watchlist(aa_rows: list[dict], top_n: int = WATCHLIST_TOP_N) -> dict:
     r = resolve_watchlist(aa_rows, top_n, set(old) | set(pinned))
     derived = r["derived"]
     # 括号不能省：Python 里 `-` 比 `|` 结合更紧，写歪一格就变成"只减 pinned 那一支"。
-    added = sorted((set(derived) | set(pinned)) - set(old))
+    # 已在暂停表的派生词不算"新增"：它被暂停是人的意图（inkling/mistral），落盘时会被
+    # `(dormant - pinned)` 剔掉；算进 added 的话，下面的自检必失败，增量路整条停摆 ——
+    # 暂停期间其他真新家族也加不进来（实测连续多轮"写回前自检失败"）。
+    dormant = set(cfg.get("keyword_dormant") or [])
+    added = sorted(((set(derived) | set(pinned)) - set(old)) - (dormant - set(pinned)))
     rows_before = sum(1 for r in aa_rows if want_row(r, old, kw_exc))
     boundary = {"base_n": r["base_n"], "effective_top_n": r["effective_top_n"],
                 "expanded_by": r["expanded_by"], "vendors": r["vendors"]}
@@ -2603,7 +2607,6 @@ def grow_watchlist(aa_rows: list[dict], top_n: int = WATCHLIST_TOP_N) -> dict:
         return {"added": [], "old": old, "new": old, "derived": derived,
                 "rows_before": rows_before, "rows_after": rows_before, **boundary}
 
-    dormant = set(cfg.get("keyword_dormant") or [])
     new_list = sorted((set(old) | set(derived) | set(pinned)) - (dormant - set(pinned)))
     cfg["keyword_include"] = new_list
     cfg["keyword_include_pinned"] = pinned

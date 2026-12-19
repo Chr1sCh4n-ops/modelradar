@@ -1386,6 +1386,27 @@ class TestWatchlistGrow(unittest.TestCase):
             self.assertEqual(r["added"], ["piko", "zed"])
             self.assertIn("zed", disk["keyword_include"])
 
+    def test_暂停中的派生词不算新增_增量不因此停摆(self):
+        """派生词已在 keyword_dormant 时（本地 inkling / 公开 mistral 实测）：把它算进
+        added 会让"落盘时又被 dormant 剔掉"撞上自检，整条增量路报错停摆 —— 暂停期间
+        其他真新家族也加不进来。暂停是人的意图，归状态机恢复，增量只绕开它。"""
+        with tempfile.TemporaryDirectory() as td:
+            cfg = self._cfg(td, ["lumo", "nexo"], keyword_dormant=["piko"])
+            with unittest.mock.patch.object(F, "CFG_PATH", cfg):
+                r = F.grow_watchlist(self._rows())
+            self.assertEqual(r["added"], [], "dormant 里的派生词不是新增")
+            self.assertNotIn("piko", r["new"])
+        # 暂停词挡路时，**别的新家族**照样要能加进来
+        with tempfile.TemporaryDirectory() as td:
+            cfg = self._cfg(td, ["lumo", "nexo"], keyword_dormant=["piko"])
+            rows = self._rows() + [row("Qudo Fern", creator="Delta", index=90, apt_usd=1.0),
+                                   row("Qudo Mist", creator="Delta", index=89, apt_usd=1.0)]
+            with unittest.mock.patch.object(F, "CFG_PATH", cfg):
+                r = F.grow_watchlist(rows)
+            self.assertEqual(r["added"], ["qudo"])
+            self.assertIn("qudo", json.loads(cfg.read_text(encoding="utf-8"))["keyword_include"])
+            self.assertNotIn("piko", r["new"])
+
     def test_坏配置报错且不留下改动(self):
         with tempfile.TemporaryDirectory() as td:
             cfg = Path(td) / "cfg.json"
