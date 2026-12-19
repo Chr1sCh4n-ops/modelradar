@@ -31,17 +31,25 @@ jobs:
           python-version: "3.12"
           cache: pip
       - run: pip install -r requirements.txt
+      # svgelements 裁 logo 内边距：vendor 色取的是 SVG 源里的 fill，裁不裁不影响取色，
+      # 但裁过的 SVG 让站点图标填满圆框；缺了每轮会报一条"裁剪不可用"告警。
+      - run: pip install svgelements
       - name: Crawl all sources
         run: >-
           python fetch_model_data.py
           --sources aa,aa_progress,aa_times,openrouter,openrouter_usage,models_dev,datalearner
-          --no-logos
+      # logo 与最新数据要真正进公开仓库：data/ 在 .gitignore 里（本地不入库是对私仓说的），
+      # 公开仓这份是 Pages checkout 的资产来源 —— 不强制 add，每天这条 workflow 永远
+      # "no data change"（实测连续空转），站点就没有 logo，颜色也只能靠当轮现抓。
+      # logos_raw 是裁剪留底，站点用不到，不入库。
       - name: Commit data
         run: |
           git config user.name "modelradar-bot"
           git config user.email "modelradar-bot@users.noreply.github.com"
-          git add data/latest.json data/latest.js data/logos progress_v1_baseline.json progress_v1_model.json 2>/dev/null || true
-          git add data 2>/dev/null || true
+          git add -f data/latest.json data/latest.js data/chart.html 2>/dev/null || true
+          if [ -d data/logos ]; then git add -f data/logos; fi
+          git add progress_v1_baseline.json progress_v1_model.json 2>/dev/null || true
+          git rm -r --cached --ignore-unmatch data/logos_raw > /dev/null || true
           if git diff --cached --quiet; then
             echo "no data change"
             exit 0
