@@ -4196,7 +4196,11 @@ def guard_logos(rows: list[dict], enabled: bool) -> None:
         src = r.get("logo") or ""
         if not src.startswith("/img/logos/"):
             continue
-        slug = src.split("/")[-1]
+        # AA 下发的文件名带缓存指纹（"kimi.svg?dpl=dpl_xxx"），指纹一换文件名就变。
+        # 按原名落盘的话：取色扫描 glob("*.svg") 一个都不匹配 → 厂商色整轮退到按名生成
+        # （公开站颜色漂移实测根因），站点镜像与"上次裁剪失败自愈"也全部失灵。
+        # 指纹只该影响"要不要重新下载"，不该进文件名 —— 落盘一律剥掉 query。
+        slug = src.split("/")[-1].split("?")[0]
         dest = LOGOS_DIR / slug
         raw = RAW_DIR / slug
         # 原件留一份：viewBox 是裁过的，下次覆盖前得先有原图才能重裁
