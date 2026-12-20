@@ -344,7 +344,7 @@ def same_evaluation_major(a, b) -> bool:
 
 
 def current_version_of(rows) -> str | None:
-    """本轮榜单的代次：沿用行各自带着旧小版本，不参与顶层代次判定。
+    """本轮榜单的代次：沿用行各自带着旧版本，不参与顶层代次判定。
 
     混在一起取 version_of 会得到 None，顶层 `evaluation_version`、换版摘要、
     台账代次与回溯门槛就全部失效。现役行才是"今天这张榜"的代次。
@@ -353,11 +353,13 @@ def current_version_of(rows) -> str | None:
 
 
 def is_foreign_carry(row: dict, current_version: str | None) -> bool:
-    """沿用行是否来自旧小版本：只画影子，不参与当前代次的统计与比较。
+    """沿用行是否来自旧版本：只画影子，不参与当前代次的统计与比较。
 
-    同版本的沿用行仍按旧口径参与梯队、前沿与收缩拟合；跨过小版本后读数不可比，
-    带进来只为"别让读者以为这个档位凭空消失"，不能改写现役行的榜单结论。
-    这里按**完整版本**比较：沿用门槛放宽到小版本，统计门槛仍要求完全同版。
+    同版本的沿用行仍按旧口径参与梯队、前沿与收缩拟合；换版后读数不可比
+    （修订内重测除外：5.0.1→5.0.2 实测中位 0 分；5.0.2→5.1 实测中位 -3 分，
+    是评分标准跳档），带进来只为"别让读者以为这个档位凭空消失"，
+    不能改写现役行的榜单结论。
+    这里按**完整版本**比较：沿用门槛放宽到修订内，统计门槛仍要求完全同版。
     """
     return (bool(row.get("carried_asof"))
             and not versions.same(row.get("evaluation_version"), current_version))
@@ -3904,9 +3906,10 @@ def carry_forward(models: list, con, or_models: dict, dl_rows: list, cfg: dict,
     就带旧读数回来，由渲染侧显式标注它是沿用值与缓存到哪一天。
 
     2026-11-30 补：AA 从 5.0.1 换到 5.0.2 时，20 个撤榜影子连同它们的旧版→新版对比
-    一起静默消失 —— 判据要求**完整版本一致**，小版本一换就全丢。沿用改按首位大版本
-    判断（与 2026-11-04 的"小版本连续比较"同一条），沿用行保留自己的
-    `evaluation_version`，渲染侧标出它来自哪一版；跨大版本仍不沿用。
+    一起静默消失 —— 判据要求**完整版本一致**，修订一换就全丢。沿用改按修订内兼容
+    判断（前两段相同；与 2026-11-04 的"修订内连续比较"同一条），沿用行保留自己的
+    `evaluation_version`，渲染侧标出它来自哪一版；跨中段或大版本仍不沿用
+    （2026-12-20 收紧：5.0.2→5.1 评分标准整体 -3 分，影子不再跨中段带进新榜）。
     `with fallback` 档不回来：它是主档的重复视图（同一 release 同一档位叠加兜底），
     带回来只会让图上多出一倍重合点，读不出新信息。
 
@@ -3938,8 +3941,9 @@ def carry_forward(models: list, con, or_models: dict, dl_rows: list, cfg: dict,
         except (json.JSONDecodeError, TypeError):
             continue
         for r in past:
-            # 旧库未知版本不冒充当前代次；小版本（5.0.1→5.0.2）可以带影子，
+            # 旧库未知版本不冒充当前代次；修订内换版（5.0.1→5.0.2）可以带影子，
             # 但沿用行保留自己的 evaluation_version，渲染侧据此标出跨了哪一版。
+            # 跨中段（5.0.2→5.1）评分标准跳档，不带（2026-12-20 口径收紧）。
             if not versions.carry_compatible(r.get("evaluation_version"),
                                              current_version):
                 continue
@@ -3970,8 +3974,9 @@ def carry_from_payload(models: list[dict], previous: dict | None,
     上一版 `latest.json` 本身就是可复算的状态：它带每一行的实测值，沿用行还带
     `carried_asof`。这里把上一版有、本轮没有的行原样接回来，链条就靠发布产物自己续上。
 
-    只在上一版是本轮可比的公开数据时接：评测首位大版本必须一致（小版本换版仍接
-    影子，沿用行保留自己的 `evaluation_version`），沿用日期超过 CARRY_MAX_DAYS 就丢
+    只在上一版是本轮可比的公开数据时接：评测前两段（major.minor）必须一致（修订内
+    换版仍接影子，沿用行保留自己的 `evaluation_version`；跨中段如 5.0.2→5.1 不接），
+    沿用日期超过 CARRY_MAX_DAYS 就丢
     （与 carry_forward 同一条窗口），with fallback 重复档不回（同一 release 重复视图，
     接回来只是重合点）。给 `cfg` 时还要求仍在当前关注词表里：不再关注的行不能借
     上一版发布产物一直续下去（与 carry_forward 走 merge() 同一口径）。
@@ -5257,11 +5262,11 @@ def run(sources: list[str], with_logos: bool, carry_from: dict | None = None) ->
     n_prev = (carry_from_payload(models, carry_from, now_str(), cfg)
               if not status.get(SRC_AA, {}).get("stale") else 0)
     if n_prev:
-        log(f"沿用公开站上一版 {n_prev} 行：上一版有、本轮榜上已撤，同大版本才带回来")
+        log(f"沿用公开站上一版 {n_prev} 行：上一版有、本轮榜上已撤，版本兼容才带回来")
     if n_carry:
         old_minor = [m for m in models if is_foreign_carry(
             m, current_version_of(models))]
-        note = (f"；其中 {len(old_minor)} 行来自旧小版本（"
+        note = (f"；其中 {len(old_minor)} 行来自旧版本（"
                 + "、".join(sorted({str(m.get("evaluation_version")) for m in old_minor}))
                 + "），只画影子、不参与本轮统计"
                 if old_minor else "")

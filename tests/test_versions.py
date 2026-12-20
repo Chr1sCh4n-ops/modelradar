@@ -15,7 +15,7 @@ class VersionRelation(unittest.TestCase):
             ("5.0.2", "5.0.2", versions.SAME),
             ("v5.0.2", "5.0.2", versions.SAME),
             ("5.0.1", "5.0.2", versions.MINOR),
-            ("5.0", "5.1", versions.MINOR),
+            ("5.0", "5.0.1", versions.MINOR),
             ("4.3.2", "5.0.1", versions.MAJOR),
             ("6", "5.0.1", versions.MAJOR),
             (None, None, versions.SAME),
@@ -24,6 +24,16 @@ class VersionRelation(unittest.TestCase):
         ]
         for a, b, want in cases:
             self.assertEqual(versions.relation(a, b), want, (a, b))
+
+    def test_跨中段不是小版本_20261220口径(self):
+        """5.0.2→5.1 评分标准整体跳档（实测中位 -3 分），必须按 major 隔离。"""
+        self.assertEqual(versions.relation("5.0.2", "5.1"), versions.MAJOR)
+        self.assertEqual(versions.relation("5.0", "5.1"), versions.MAJOR)
+        self.assertFalse(versions.carry_compatible("5.0.2", "5.1"))
+        self.assertFalse(versions.diff_compatible("5.0.2", "5.1"))
+        self.assertFalse(versions.history_compatible("5.0.2", "5.1"))
+        self.assertTrue(versions.carry_compatible("5.0.1", "5.0.2"),
+                        "修订内重测可比（实测中位 0 分）：影子仍要跟到 5.0.2")
 
     def test_policy_predicates(self):
         self.assertTrue(versions.carry_compatible("5.0.1", "5.0.2"))

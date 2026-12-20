@@ -59,7 +59,7 @@ class EvaluationVersions(unittest.TestCase):
             self.assertIsNone(F.parse_aa(page)[0]["first_answer_s"], bad)
 
     def test_minor_versions_keep_diffs_and_label_both_versions(self):
-        for version in ("5.0.1", "5.1"):
+        for version in ("5.0.1", "5.0.2"):
             old = {"A": {"name": "A", "index": 45, "apt_usd": 1,
                          "time_per_task_s": 100, "tok_s": 100, "evaluation_version": "5.0"}}
             new = [{**old["A"], "index": 50, "apt_usd": 2, "time_per_task_s": 150,

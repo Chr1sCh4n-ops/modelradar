@@ -996,7 +996,7 @@ def tip_time(label: str, value) -> str:
 def carry_note(p: dict) -> str:
     """沿用点的尾巴：说清旧读数的日期与它是哪一版评测。
 
-    同一小版本时仍说「评测版本未变」；跨小版本沿用（如 5.0.1 的影子留在 5.0.2 榜上）
+    同一版本时仍说「评测版本未变」；修订内沿用（如 5.0.1 的影子留在 5.0.2 榜上）
     必须点名旧版，否则读者会把旧基准的分数当成今天的实测。
     """
     seen = p.get("iv")
@@ -1528,9 +1528,9 @@ def load_points() -> tuple[list[dict], list[dict], list[str]]:
             "tps_pct": m.get("tps_pct"),
             "tps_reward": m.get("tps_reward") or 0.0,
             "tps_w": m.get("tps_weight", 1.0),
-            # 当前榜的代次：沿用行可能来自旧小版本，提示卡要说清它是哪一版的读数
+            # 当前榜的代次：沿用行可能来自旧版本，提示卡要说清它是哪一版的读数
             "ivc": eval_current,
-            # 跨小版本的沿用行只画影子：不参与前沿与图例（与爬虫统计口径一致）
+            # 跨版本的沿用行只画影子：不参与前沿与图例（与爬虫统计口径一致）
             "foreign": bool(m.get("carried_asof"))
             and not versions.same(m.get("evaluation_version"), eval_current),
             # 展示派生，不写回 payload：任务耗时取官方估计；思考时间是基准总响应

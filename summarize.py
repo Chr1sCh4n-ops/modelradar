@@ -192,7 +192,7 @@ def week_moves(con, days: int = 7, limit: int = 6) -> list[dict]:
 
     基线按 **(模型, 字段)** 各自取窗口内最早一条，而不是全局最早那一轮：窗口里可能同时
     躺着旧代次和当前代次的观测，全局最早那条会让所有模型都失去当前代次的基线。
-    智能指数与每任务成本只接受与最新观测**同大版本**的基线（版本缺失或大版本不同一律不报）；
+    智能指数与每任务成本只接受与最新观测**版本兼容**的基线（缺失、跨中段或大版本一律不报）；
     速度、价格、首块延迟与评测版本无关，取窗口内最早一条即可。
     最新一轮里没有更早基线（首装、或换版后同版本只有一条）的 (模型, 字段) 直接跳过。
     沿用行与降级快照不应写入 series（抓取侧负责），这里不再识别。
@@ -205,7 +205,7 @@ def week_moves(con, days: int = 7, limit: int = 6) -> list[dict]:
     con.create_function("mr_quarantined", 3, lambda name, field, ts: int(any(
         q.get("name") == name and q.get("field") == field and _in_window(ts, q)
         for q in rules)))
-    # 版本兼容只走 versions.py 一份；SQL 里不再用手写 substr 重新解释「同大版本」。
+    # 版本兼容只走 versions.py 一份；SQL 里不再用手写 substr 重新解释「同一版本」。
     con.create_function("mr_version_compatible", 2,
                         lambda a, b: int(versions.diff_compatible(a, b)))
     try:

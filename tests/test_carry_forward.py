@@ -85,6 +85,15 @@ class CarryForward(unittest.TestCase):
         self.assertEqual(F.current_version_of(models), "5.0.2",
                          "顶层代次只看现役行，不被影子拉成 None")
 
+    def test_mid_segment_version_change_is_not_carried(self):
+        """跨中段（5.0.2→5.1）评分标准整体跳档，影子不跟（2026-12-20 口径）。"""
+        self._snapshot("2026-12-18 08:15:12",
+                       [_row("Old (high)", "old", ver="5.0.2")])
+        current = [_row("New (high)", "new", ver="5.1")]
+        n, models = self._carry(current)
+        self.assertEqual(n, 0)
+        self.assertEqual([m["name"] for m in models], ["New (high)"])
+
     def test_major_version_change_is_not_carried(self):
         self._snapshot("2026-11-16 08:00:00",
                        [_row("Old (high)", "old", ver="4.3.2")])
@@ -94,7 +103,7 @@ class CarryForward(unittest.TestCase):
         self.assertEqual([m["name"] for m in models], ["New (high)"])
 
     def test_foreign_carry_is_excluded_from_current_generation(self):
-        """跨小版本的沿用行只画影子：不参与梯队/前沿/图例统计。"""
+        """跨版本的沿用行只画影子：不参与梯队/前沿/图例统计。"""
         self._snapshot("2026-11-16 08:00:00",
                        [_row("Old (high)", "old", index=99, ver="5.0.1")])
         current = [_row("New (high)", "new", index=40, ver="5.0.2")]
